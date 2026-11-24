@@ -1,6 +1,7 @@
 #ifndef AGI_ROS2_STATE_FUSION_NODE_H_
 #define AGI_ROS2_STATE_FUSION_NODE_H_
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -19,9 +20,12 @@
 #include "agilib/types/quad_state.hpp"
 #include "companion_ahrs.hpp"
 #include "diagnostic_msgs/msg/diagnostic_array.hpp"
+#include "geometry_msgs/msg/pose_stamped.hpp"
+#include "geometry_msgs/msg/twist_with_covariance.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "sensor_msgs/msg/imu.hpp"
+#include "std_msgs/msg/header.hpp"
 
 namespace agi_ros2 {
 
@@ -44,10 +48,13 @@ private:
 	};
 
 	void onNavigation(msg::LocalNavigation::ConstSharedPtr message);
+	void onMocap(const std_msgs::msg::Header& header, const geometry_msgs::msg::Pose& pose, bool frame_valid,
+	             const geometry_msgs::msg::TwistWithCovariance* twist = nullptr,
+	             const std::array<double, 36>* pose_covariance = nullptr);
 	void onRtk(msg::Rtk::ConstSharedPtr message);
 	void onBarometer(msg::Barometer::ConstSharedPtr message);
 	void onImu(sensor_msgs::msg::Imu::ConstSharedPtr message);
-	void enqueueObservation(const Observation& observation);
+	bool enqueueObservation(const Observation& observation);
 	void enqueueNavigation(const msg::Rtk& navigation);
 	void processObservations(double time, double received);
 	void processBarometer(const Observation& observation, double received);
@@ -153,6 +160,13 @@ private:
 	msg::Rtk _rtk;
 	msg::LocalNavigation _navigation;
 	std::string _navigation_source;
+	std::string _mocap_session;
+	bool _mocap_pose_only = false;
+	agi::Vector<3> _mocap_position_variance = agi::Vector<3>::Zero();
+	double _mocap_heading_variance = NAN;
+	agi::Vector<3> _mocap_initial_velocity = agi::Vector<3>::Constant(NAN);
+	rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr _mocap_pose_sub;
+	rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr _mocap_sub;
 	rclcpp::Subscription<msg::LocalNavigation>::SharedPtr _navigation_sub;
 	double _rtk_receive_time;
 	double _last_rtk_time;

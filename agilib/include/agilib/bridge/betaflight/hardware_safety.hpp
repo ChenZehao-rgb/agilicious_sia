@@ -7,7 +7,11 @@
 
 namespace agi::hardware {
 enum class Mode { Boot, SensorCheck, ReadyManual, AutoStandby, AutoActive, ManualFallback };
-enum class NavigationPolicy { Rtk, Gnss, FcFused };
+enum class NavigationPolicy { Rtk, Gnss, FcFused, Mocap };
+
+inline bool usesLocalNavigation(NavigationPolicy policy) {
+	return policy == NavigationPolicy::Gnss || policy == NavigationPolicy::Mocap;
+}
 // MavlinkSwitches is selected locally for hardware; it requires CH5 and skips MSP readback.
 enum class ReceiverPolicy { FreshSamples, LatchedSwitches, MavlinkSwitches };
 // Selected locally by the caller; never accepted from a received message.
@@ -76,7 +80,7 @@ public:
 			if (!fresh(e.now, e.imu_sample_time, imu_max_age, e.timing_checks)) return "IMU source sample stale/future";
 			const double accepted_max_age = acceptedNavigationMaxAge(observation_delay);
 			if (!std::isfinite(accepted_max_age)) return "navigation timing policy invalid";
-			if (policy == NavigationPolicy::Gnss || observation_delay > 0) {
+			if (usesLocalNavigation(policy) || observation_delay > 0) {
 				if (!fresh(e.now, e.navigation_sample_time, kNavigationSourceMaxAge, e.timing_checks))
 					return "navigation source sample stale/future";
 				if (!fresh(e.now, e.navigation_receive_time, kNavigationSourceMaxAge, e.timing_checks))
@@ -87,10 +91,12 @@ public:
 		if (const char* failure = receiverFailure(e, receiver_policy)) return failure;
 		if (policy != NavigationPolicy::FcFused && !e.heading_valid) return "heading unavailable";
 		if (!e.accuracy_ok) return "navigation accuracy rejected";
-		if (policy == NavigationPolicy::Gnss) {
-			if (!e.clock_aligned) return "GNSS clock not aligned";
-			if (!e.accuracy_known) return "GNSS accuracy unknown";
-			if (!e.navigation_ready) return "GNSS not ready";
+		if (usesLocalNavigation(policy)) {
+			if (!e.clock_aligned)
+				return policy == NavigationPolicy::Mocap ? "mocap clock not aligned" : "GNSS clock not aligned";
+			if (!e.accuracy_known)
+				return policy == NavigationPolicy::Mocap ? "mocap covariance unknown" : "GNSS accuracy unknown";
+			if (!e.navigation_ready) return policy == NavigationPolicy::Mocap ? "mocap not ready" : "GNSS not ready";
 			if (!e.imu_ready) return "IMU not ready";
 			if (!e.estimator_ready) return "estimator not ready";
 		} else if (policy == NavigationPolicy::Rtk) {

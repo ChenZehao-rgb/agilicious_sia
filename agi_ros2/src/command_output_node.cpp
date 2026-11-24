@@ -47,10 +47,10 @@ CommandOutputNode::CommandOutputNode()
 	shadow_descriptor.read_only = true;
 	_mode = declare_parameter<std::string>("mode", "sitl", shadow_descriptor);
 	const auto profile = loadRuntimeConfig(*this, _mode);
-	_observation_delay = declareObservationDelay(*this, profile);
+	_navigation_policy = declareNavigationPolicy(*this, profile, _mode);
+	_observation_delay = declareObservationDelay(*this, profile, false, _navigation_policy == agi::hardware::NavigationPolicy::Mocap);
 	_shadow_only = declare_parameter<bool>("shadow_only", profile ? profile->section("flight")["shadow_only"].as<bool>() : false,
 	                                       shadow_descriptor);
-	_navigation_policy = declareNavigationPolicy(*this, profile, _mode);
 	const auto policy = _navigation_policy;
 	_latched_receiver = _mode == "hardware" || policy == agi::hardware::NavigationPolicy::FcFused;
 	const auto receiver_policy =
@@ -207,6 +207,9 @@ CommandOutputNode::CommandOutputNode()
 		_health_receive_time = monotonicSeconds();
 		const bool navigation_ready =
 		        _navigation_policy == agi::hardware::NavigationPolicy::FcFused ? _health.fc_estimator_healthy
+			: _navigation_policy == agi::hardware::NavigationPolicy::Mocap
+		                ? (_health.state_source == "mocap" && _health.imu_ready && _health.estimator_ready &&
+		                   _health.navigation_ready)
 			: _navigation_policy == agi::hardware::NavigationPolicy::Gnss
 		                ? (_mode == "hardware" ? _health.fc_imu_ready
 		                                       : (_health.imu_ready && _health.estimator_ready && _health.navigation_ready))
@@ -422,6 +425,9 @@ void CommandOutputNode::processOutput(bool new_command) {
 	evidence.imu_ready = evidence.imu_ready && (_mode == "hardware" ? _health.fc_imu_ready : _health.imu_ready);
 	evidence.estimator_ready = evidence.estimator_ready && (_mode == "hardware" || _health.estimator_ready);
 	evidence.navigation_ready = evidence.navigation_ready && (_mode == "hardware" || _health.navigation_ready);
+	if (_navigation_policy == agi::hardware::NavigationPolicy::Mocap)
+		evidence.navigation_ready = evidence.navigation_ready && _health.state_source == "mocap" && _health.navigation_ready &&
+		                            _health.estimator_ready && _health.imu_ready;
 	if (_navigation_policy == agi::hardware::NavigationPolicy::FcFused) {
 		agi::hardware::Evidence latest;
 		latest.now = wall;

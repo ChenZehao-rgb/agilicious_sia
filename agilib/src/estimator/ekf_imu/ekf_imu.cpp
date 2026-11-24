@@ -258,10 +258,12 @@ EkfImu::NavigationUpdateResult EkfImu::addNavigation(const Scalar time, const Ve
                                                      const Vector<3>& velocity_variance, const Scalar heading_variance,
                                                      const Scalar horizontal_nis_limit, const Scalar height_nis_limit,
                                                      const Scalar vertical_velocity_nis_limit, const Scalar position_nis_limit,
-                                                     const Scalar velocity_nis_limit, const Scalar heading_nis_limit) {
+                                                     const Scalar velocity_nis_limit, const Scalar heading_nis_limit,
+                                                     const bool use_velocity) {
 	NavigationUpdateResult result;
 	std::lock_guard<std::mutex> lock(mutex_);
-	constexpr uint8_t all_groups = kHorizontalGroup | kHeadingGroup | kHeightGroup | kVerticalVelocityGroup;
+	const uint8_t horizontal_groups = use_velocity ? kHorizontalGroup : kPositionGroup;
+	const uint8_t all_groups = horizontal_groups | kHeadingGroup | kHeightGroup | (use_velocity ? kVerticalVelocityGroup : 0);
 	const std::array<uint8_t, 5> masks{kPositionGroup, kVelocityGroup, kHeadingGroup, kHeightGroup, kVerticalVelocityGroup};
 	const std::array<Scalar, 5> limits{position_nis_limit, velocity_nis_limit, heading_nis_limit, height_nis_limit,
 	                                   vertical_velocity_nis_limit};
@@ -276,7 +278,7 @@ EkfImu::NavigationUpdateResult EkfImu::addNavigation(const Scalar time, const Ve
 		group.measurement_variance.setConstant(NAN);
 		group.accepted = false;
 		group.reason = NavigationUpdateReason::kNotAttempted;
-		group.observation_dimensions = index < 2 ? 2 : 1;
+		group.observation_dimensions = (all_groups & masks[index]) ? (index < 2 ? 2 : 1) : 0;
 	}
 	groups[0].measurement_variance.head<2>() = position_variance.head<2>();
 	groups[1].measurement_variance.head<2>() = velocity_variance.head<2>();
@@ -293,6 +295,7 @@ EkfImu::NavigationUpdateResult EkfImu::addNavigation(const Scalar time, const Ve
 		result.rejected_groups = all_groups & ~accepted;
 		result.numerical_failure = numerical_failure;
 		for (size_t index = 0; index < groups.size(); ++index) {
+			if (!(all_groups & masks[index])) continue;
 			auto& group = groups[index];
 			group.accepted = (accepted & masks[index]) != 0;
 			if (group.accepted) {
@@ -311,11 +314,11 @@ EkfImu::NavigationUpdateResult EkfImu::addNavigation(const Scalar time, const Ve
 		_navigation_quality.vertical_velocity = groups[4];
 		auto& horizontal = _navigation_quality.horizontal;
 		horizontal.observation_stamp = time;
-		horizontal.observation_dimensions = 4;
-		horizontal.innovation_squared = horizontal_nis;
-		horizontal.innovation_limit = horizontal_nis_limit;
+		horizontal.observation_dimensions = use_velocity ? 4 : 2;
+		horizontal.innovation_squared = use_velocity ? horizontal_nis : groups[0].innovation_squared;
+		horizontal.innovation_limit = use_velocity ? horizontal_nis_limit : position_nis_limit;
 		horizontal.measurement_variance << position_variance.head<2>(), velocity_variance.head<2>(), NAN;
-		horizontal.accepted = (accepted & kHorizontalGroup) == kHorizontalGroup;
+		horizontal.accepted = (accepted & horizontal_groups) == horizontal_groups;
 		horizontal.reason = horizontal.accepted ? NavigationUpdateReason::kAccepted
 		                                        : (groups[0].accepted ? groups[1].reason : groups[0].reason);
 		if (horizontal.accepted) horizontal.stamp = time;
@@ -325,8 +328,8 @@ EkfImu::NavigationUpdateResult EkfImu::addNavigation(const Scalar time, const Ve
 			else
 				++horizontal.rejected_updates;
 		}
-		_navigation_quality.innovation_squared = horizontal_nis;
-		_navigation_quality.observation_dimensions = 4;
+		_navigation_quality.innovation_squared = horizontal.innovation_squared;
+		_navigation_quality.observation_dimensions = horizontal.observation_dimensions;
 		_navigation_quality.accepted_updates = horizontal.accepted_updates;
 		_navigation_quality.rejected_updates = horizontal.rejected_updates;
 		result.reason = numerical_failure ? NavigationUpdateReason::kNumericalFailure
@@ -341,7 +344,8 @@ EkfImu::NavigationUpdateResult EkfImu::addNavigation(const Scalar time, const Ve
 	    (std::isfinite(_last_rtk_time) && time <= _last_rtk_time) ||
 	    (std::isfinite(_last_navigation_attempt_time) && time <= _last_navigation_attempt_time) || imus_.empty() ||
 	    time > imus_.back().t) {
-		for (auto& group : groups) group.reason = NavigationUpdateReason::kTimestamp;
+		for (size_t index = 0; index < groups.size(); ++index)
+			if (all_groups & masks[index]) groups[index].reason = NavigationUpdateReason::kTimestamp;
 		return finish(0, false, false);
 	}
 	_last_navigation_attempt_time = time;
@@ -418,6 +422,7 @@ EkfImu::NavigationUpdateResult EkfImu::addNavigation(const Scalar time, const Ve
 	}
 	uint8_t selected = 0;
 	for (size_t index = 0; index < groups.size(); ++index) {
+		if (!(all_groups & masks[index])) continue;
 		if (!input_valid[index] || !(limits[index] > 0)) {
 			groups[index].reason = NavigationUpdateReason::kInvalidInput;
 			continue;
@@ -438,7 +443,7 @@ EkfImu::NavigationUpdateResult EkfImu::addNavigation(const Scalar time, const Ve
 		else
 			groups[index].reason = NavigationUpdateReason::kInnovation;
 	}
-	if (input_valid[0] && input_valid[1]) {
+	if (use_velocity && input_valid[0] && input_valid[1]) {
 		Matrix<7, IDX::SIZE> h;
 		Vector<7> r;
 		Matrix<7, 7> noise;

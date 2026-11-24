@@ -6,6 +6,7 @@
 # bridge host/port/hover_throttle/motor_idle are compatibility fields; hardware uses the selected thrust model.
 mode: hardware
 state:
+  # fc_fused/gnss/mocap
   source: fc_fused
 flight:
   trajectory: ''
@@ -217,7 +218,7 @@ mavlink:
   # GPS_RAW_INT.alt is MSL in the paired FC firmware; bag diagnostics contain finite MSL.
   # This selects the height datum, not a fixed height or a barometer measurement.
   altitude_source: msl
-  imu_rate_hz: 300
+  imu_rate_hz: 100
   gps_rate_hz: 10
   attitude_rate_hz: 0
   baro_rate_hz: 40

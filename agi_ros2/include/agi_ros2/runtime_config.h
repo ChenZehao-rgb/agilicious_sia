@@ -150,27 +150,42 @@ inline std::optional<RuntimeConfig> loadRuntimeConfig(rclcpp::Node& node, const 
 	return config;
 }
 
-inline agi::hardware::NavigationPolicy declareNavigationPolicy(rclcpp::Node& node, const std::optional<RuntimeConfig>& profile,
-                                                               const std::string& mode) {
+inline std::string declareNavigationSource(rclcpp::Node& node, const std::optional<RuntimeConfig>& profile,
+                                           const std::string& mode) {
 	std::string source = mode == "hardware" ? "gnss" : "rtk";
-	if (profile && profile->section("state")["source"].isDefined() &&
-	    profile->section("state")["source"].as<std::string>() == "fc_fused")
-		source = "fc_fused";
+	if (profile && profile->section("state")["source"].isDefined()) {
+		const auto configured = profile->section("state")["source"].as<std::string>();
+		if (configured != "ros_ekf") source = configured;
+	}
 	rcl_interfaces::msg::ParameterDescriptor descriptor;
 	descriptor.read_only = true;
 	source = node.declare_parameter<std::string>("navigation_source", source, descriptor);
+	if (source == "mocap" && mode != "hardware") throw std::invalid_argument("mocap requires hardware mode");
+	return source;
+}
+
+inline agi::hardware::NavigationPolicy declareNavigationPolicy(rclcpp::Node& node, const std::optional<RuntimeConfig>& profile,
+                                                               const std::string& mode) {
+	const auto source = declareNavigationSource(node, profile, mode);
 	if (source == "fc_fused") return agi::hardware::NavigationPolicy::FcFused;
 	if (source == "gnss") return agi::hardware::NavigationPolicy::Gnss;
 	if (source == "rtk") return agi::hardware::NavigationPolicy::Rtk;
-	throw std::invalid_argument("navigation_source must be rtk, gnss or fc_fused");
+	if (source == "mocap") return agi::hardware::NavigationPolicy::Mocap;
+	throw std::invalid_argument("navigation_source must be rtk, gnss, fc_fused or mocap");
 }
 
-inline double declareObservationDelay(rclcpp::Node& node, const std::optional<RuntimeConfig>& profile, bool baro_enabled = false) {
+inline double declareObservationDelay(rclcpp::Node& node, const std::optional<RuntimeConfig>& profile, bool baro_enabled = false,
+                                      bool mocap = false) {
 	if (profile && profile->section("fusion")["baro_enabled"].isDefined())
 		baro_enabled = profile->section("fusion")["baro_enabled"].as<bool>();
 	double fallback = baro_enabled ? 0.20 : 0.0;
 	if (profile && profile->section("fusion")["observation_delay"].isDefined())
 		fallback = profile->section("fusion")["observation_delay"].as<double>();
+	if (mocap) {
+		fallback = 0.05;
+		if (profile && profile->section("state")["mocap_observation_delay"].isDefined())
+			fallback = profile->section("state")["mocap_observation_delay"].as<double>();
+	}
 	rcl_interfaces::msg::ParameterDescriptor descriptor;
 	descriptor.read_only = true;
 	const double delay = node.declare_parameter<double>("observation_delay", fallback, descriptor);

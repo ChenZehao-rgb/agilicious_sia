@@ -76,8 +76,9 @@ public:
 		_comp = declare_parameter<int>("component_id", 1, desc);
 		if (_sys < 1 || _sys > 255 || _comp < 1 || _comp > 255) throw std::invalid_argument("Invalid source IDs");
 		const auto source = declare_parameter<std::string>("state_source", "ros_ekf", desc);
-		if (source != "ros_ekf" && source != "fc_fused") throw std::invalid_argument("Invalid state_source");
+		if (source != "ros_ekf" && source != "fc_fused" && source != "mocap") throw std::invalid_argument("Invalid state_source");
 		_fc_fused = source == "fc_fused";
+		_mocap = source == "mocap";
 		_gps_mode = declare_parameter<std::string>("gps_mode", "gnss", desc);
 		_altitude_source = declare_parameter<std::string>("altitude_source", "unknown", desc);
 		if (_gps_mode != "gnss" && _gps_mode != "rtk") throw std::invalid_argument("gps_mode must be gnss or rtk");
@@ -98,7 +99,7 @@ public:
 		_bench_gps_longitude = declare_parameter<double>("bench_gps_longitude", 0., desc);
 		_bench_gps_altitude_msl = declare_parameter<double>("bench_gps_altitude_msl", 0., desc);
 		if (_bench_fixed_gps) {
-			if (_gps_mode != "gnss" || _altitude_source != "msl" || _gps_hz != 10)
+			if (_mocap || _gps_mode != "gnss" || _altitude_source != "msl" || _gps_hz != 10)
 				throw std::invalid_argument("bench_fixed_gps requires gnss, msl and gps_rate_hz=10");
 			if (!std::isfinite(_bench_gps_latitude) || std::abs(_bench_gps_latitude) > 90 ||
 			    !std::isfinite(_bench_gps_longitude) || std::abs(_bench_gps_longitude) > 180 ||
@@ -123,6 +124,9 @@ public:
 			                  {MAVLINK_MSG_ID_GLOBAL_POSITION_INT, _global_position_hz},
 			                  {MAVLINK_MSG_ID_HIGHRES_IMU, _imu_hz}};
 			_gps_hz = _attitude_hz = _baro_hz = 0;
+		} else if (_mocap) {
+			_rate_requests = {{MAVLINK_MSG_ID_HIGHRES_IMU, _imu_hz}};
+			_gps_hz = _global_position_hz = _attitude_hz = _baro_hz = 0;
 		}
 		// Append after state-source selection: hardware telemetry is needed in both modes.
 		for (const auto& request : std::vector<std::pair<uint32_t, int>>{
@@ -819,8 +823,8 @@ private:
 		}
 		if (handleTelemetry(m, received)) return;
 		// Raw IMU is also published for recording in FC-fused mode.
-		if (_fc_fused && m.msgid != MAVLINK_MSG_ID_HIGHRES_IMU) {
-			handleFc(m, received);
+		if ((_fc_fused || _mocap) && m.msgid != MAVLINK_MSG_ID_HIGHRES_IMU) {
+			if (_fc_fused) handleFc(m, received);
 			return;
 		}
 		if (m.msgid == MAVLINK_MSG_ID_SCALED_PRESSURE && _baro_hz) {
@@ -1078,15 +1082,18 @@ private:
 		_baro_publisher_conflict = count_publishers(_pressure_pub->get_topic_name()) > 1 ||
 		                           count_publishers(_temperature_pub->get_topic_name()) > 1 ||
 		                           count_publishers(_baro_pub->get_topic_name()) > 1;
-		const bool publisher_conflict = count_publishers(_telemetry_pub->get_topic_name()) > 1 ||
-		                                (_fc_fused ? (count_publishers(_fc_state_pub->get_topic_name()) > 1 ||
-		                                             count_publishers(_fc_status_pub->get_topic_name()) > 1)
-		                                          : (imu_publisher_conflict || _baro_publisher_conflict ||
-		                                             count_publishers(_fix_pub->get_topic_name()) > 1 ||
-		                                             count_publishers(_velocity_pub->get_topic_name()) > 1 ||
-		                                             count_publishers(_attitude_pub->get_topic_name()) > 1 ||
-		                                             count_publishers(_navigation_pub->get_topic_name()) > 1 ||
-		                                             count_publishers(_heading_pub->get_topic_name()) > 1));
+		bool sensor_conflict = imu_publisher_conflict;
+		if (_fc_fused) {
+			sensor_conflict = count_publishers(_fc_state_pub->get_topic_name()) > 1 ||
+			                  count_publishers(_fc_status_pub->get_topic_name()) > 1;
+		} else if (!_mocap) {
+			sensor_conflict = sensor_conflict || _baro_publisher_conflict || count_publishers(_fix_pub->get_topic_name()) > 1 ||
+			                  count_publishers(_velocity_pub->get_topic_name()) > 1 ||
+			                  count_publishers(_attitude_pub->get_topic_name()) > 1 ||
+			                  count_publishers(_navigation_pub->get_topic_name()) > 1 ||
+			                  count_publishers(_heading_pub->get_topic_name()) > 1;
+		}
+		const bool publisher_conflict = count_publishers(_telemetry_pub->get_topic_name()) > 1 || sensor_conflict;
 		if (publisher_conflict && !_publisher_conflict) {
 			invalidateFc("FC publisher conflict");
 			invalidateNavigation();
@@ -1141,7 +1148,7 @@ private:
 		add("heading_source",
 		    _bench_fixed_gps ? "ATTITUDE.yaw (bench; no magnetometer health)" : "GLOBAL_POSITION_INT.hdg / FC attitude yaw");
 		add("bench_fixed_gps", _bench_fixed_gps ? "true" : "false");
-		add("navigation_source", _bench_fixed_gps ? "synthetic_stationary_bench" : "receiver_gnss");
+		add("navigation_source", _mocap ? "disabled" : _bench_fixed_gps ? "synthetic_stationary_bench" : "receiver_gnss");
 		const double heading_max_age = _bench_fixed_gps ? .3 : .5;
 		add("heading_valid", _heading_valid && steady() - _last_heading_receive < heading_max_age ? "true" : "false");
 		add("gps_mode", _gps_mode);
@@ -1186,7 +1193,7 @@ private:
 	rclcpp::Publisher<agi_ros2::msg::NavigationOrigin>::SharedPtr _origin_pub;
 	uint64_t _fc_validity_epoch{0}, _fc_future{0}, _fc_expired{0};
 	std::string _fc_stamp_reason;
-	bool _fc_fused{false}, _fc_state_good{false};
+	bool _fc_fused{false}, _mocap{false}, _fc_state_good{false};
 	uint64_t _last_fc_time{0}, _last_health_time{0}, _fc_invalid{0}, _fc_reordered{0}, _fc_gaps{0};
 	uint32_t _last_health_sequence{0}, _last_health_reset{0};
 	unsigned _fc_count{0}, _fc_health_count{0};

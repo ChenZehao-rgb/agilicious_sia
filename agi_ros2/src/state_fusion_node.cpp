@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
+
+#include <Eigen/Cholesky>
 
 #include "agi_ros2/node_common.h"
 #include "agi_ros2/runtime_config.h"
@@ -104,9 +107,27 @@ StateFusionNode::StateFusionNode()
 	variances("ekf_initial_attitude_variance", _ekf_parameters->Q_init_att, 0.01);
 	variances("ekf_initial_gyro_bias_variance", _ekf_parameters->Q_init_bome, 0.001);
 	variances("ekf_initial_acceleration_bias_variance", _ekf_parameters->Q_init_bacc, 0.01);
-	_navigation_source = declare_parameter<std::string>("navigation_source", mode == "hardware" ? "gnss" : "rtk", descriptor);
-	if (_navigation_source != "rtk" && _navigation_source != "gnss")
-		throw std::invalid_argument("navigation_source must be rtk or gnss");
+	const auto state_config = profile ? profile->section("state") : agi::Yaml();
+	const bool mocap_configured = state_config["source"].isDefined() && state_config["source"].as<std::string>() == "mocap";
+	_navigation_source = declare_parameter<std::string>("navigation_source",
+	                                                   mocap_configured ? "mocap" : mode == "hardware" ? "gnss" : "rtk", descriptor);
+	const bool mocap = _navigation_source == "mocap";
+	if (_navigation_source != "rtk" && _navigation_source != "gnss" && !mocap)
+		throw std::invalid_argument("navigation_source must be rtk, gnss or mocap");
+	if (mocap && mode != "hardware") throw std::invalid_argument("mocap requires hardware mode");
+	if (mocap) {
+		const auto format = state_config["mocap_message_type"];
+		const auto default_format = format.isDefined() ? format.as<std::string>() : "pose";
+		const auto type = declare_parameter<std::string>("mocap_message_type", default_format, descriptor);
+		if (type != "pose" && type != "odometry") throw std::invalid_argument("mocap_message_type must be pose or odometry");
+		_mocap_pose_only = type == "pose";
+		if (_mocap_pose_only) {
+			const double position_stddev = positive("mocap_position_stddev_m", 0.02);
+			const double heading_stddev = positive("mocap_yaw_stddev_rad", 0.02);
+			_mocap_position_variance.setConstant(position_stddev * position_stddev);
+			_mocap_heading_variance = heading_stddev * heading_stddev;
+		}
+	}
 	ImuInitialization::Params initialization;
 	initialization.duration = positive("imu_initialization_duration", 3.0);
 	initialization.minimum_samples = configured("imu_initialization_samples", 1000);
@@ -147,14 +168,14 @@ StateFusionNode::StateFusionNode()
 	_max_vertical_position_stddev = limit("max_vertical_position_stddev");
 	_max_velocity_stddev = limit("max_velocity_stddev");
 	_max_heading_stddev = limit("max_heading_stddev");
-	_baro_enabled = configured("baro_enabled", false);
+	_baro_enabled = configured("baro_enabled", false) && !mocap;
 	_gnss_use_baro_height = configured("gnss_use_baro_height", false);
 	_height_fusion_mode = configured("height_fusion_mode", std::string(_gnss_use_baro_height ? "baro_primary" : "legacy_full3d"));
 	if (_height_fusion_mode != "legacy_full3d" && _height_fusion_mode != "baro_primary" && _height_fusion_mode != "baro_gnss_weighted")
 		throw std::invalid_argument("height_fusion_mode must be legacy_full3d, baro_primary or baro_gnss_weighted");
 	_weighted_height_mode = _navigation_source == "gnss" && _height_fusion_mode == "baro_gnss_weighted";
 	if (_navigation_source == "gnss") _gnss_use_baro_height = _height_fusion_mode != "legacy_full3d";
-	_observation_delay = declareObservationDelay(*this, profile, _baro_enabled);
+	_observation_delay = declareObservationDelay(*this, profile, _baro_enabled, mocap);
 	_baro_max_age = positive("baro_max_age", 0.25);
 	_baro_pressure_variance = positive("baro_pressure_variance_pa2", 4.0);
 	_baro_min_pressure = positive("baro_min_pressure_pa", 30000.0);
@@ -188,7 +209,26 @@ StateFusionNode::StateFusionNode()
 		_authority = *message;
 		_authority_receive_time = monotonicSeconds();
 	});
-	if (_navigation_source == "rtk") {
+	if (mocap) {
+		const auto configured_topic = state_config["mocap_topic"];
+		const auto default_topic = configured_topic.isDefined() ? configured_topic.as<std::string>()
+		                                                        : (_mocap_pose_only ? "/cm5/pose" : "/sensors/mocap/odometry");
+		const auto topic = declare_parameter<std::string>("mocap_topic", default_topic, descriptor);
+		_mocap_session = _clock_id + ":" + std::to_string(monotonicSeconds());
+		if (_mocap_pose_only) {
+			_mocap_pose_sub = create_subscription<geometry_msgs::msg::PoseStamped>(
+			        topic, rclcpp::SensorDataQoS(), [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr message) {
+				        onMocap(message->header, message->pose, message->header.frame_id == "world");
+			        });
+		} else {
+			_mocap_sub = create_subscription<nav_msgs::msg::Odometry>(
+			        topic, rclcpp::SensorDataQoS(), [this](nav_msgs::msg::Odometry::ConstSharedPtr message) {
+				        onMocap(message->header, message->pose.pose,
+				                message->header.frame_id == "odom" && message->child_frame_id == "base_link",
+				                &message->twist, &message->pose.covariance);
+			        });
+		}
+	} else if (_navigation_source == "rtk") {
 		_rtk_sub =
 		        create_subscription<msg::Rtk>("sensors/rtk", 10, std::bind(&StateFusionNode::onRtk, this, std::placeholders::_1));
 	} else {
@@ -211,7 +251,7 @@ void StateFusionNode::reset(const std::string& reason) {
 	_last_reset_stamp = now().seconds();
 	_ahrs = std::make_unique<agi::CompanionAhrs>(agi::CompanionAhrs::Params{});
 	auto params = std::make_shared<agi::EkfImuParameters>(*_ekf_parameters);
-	params->Q_init_pos = _rtk_position_variance;
+	params->Q_init_pos = _mocap_pose_only ? _mocap_position_variance : _rtk_position_variance;
 	params->Q_init_vel = _rtk_velocity_variance;
 	_ekf = std::make_unique<agi::EkfImu>(params);
 	_ekf->setNavigationDiagnosticsEnabled(_navigation_diagnostics);
@@ -226,6 +266,7 @@ void StateFusionNode::reset(const std::string& reason) {
 	_observations.clear();
 	_reference_imus.clear();
 	_observation_watermark = kUnknownTime;
+	_mocap_initial_velocity.setConstant(kUnknownTime);
 	resetBarometer("EKF reset; waiting for stationary pressure reference");
 	_gnss_vertical_recovery_pending = false;
 	_imu_ready = false;
@@ -339,7 +380,96 @@ void StateFusionNode::enqueueNavigation(const msg::Rtk& navigation) {
 	enqueueObservation(observation);
 }
 
-void StateFusionNode::enqueueObservation(const Observation& observation) {
+void StateFusionNode::onMocap(const std_msgs::msg::Header& header, const geometry_msgs::msg::Pose& pose, const bool frame_valid,
+                             const geometry_msgs::msg::TwistWithCovariance* twist, const std::array<double, 36>* pose_covariance) {
+	Observation observation;
+	observation.time = stampSeconds(header.stamp);
+	const double age = now().seconds() - observation.time;
+	if (!std::isfinite(observation.time) || observation.time <= 0.0 || age < -0.010 || age > SafetyGate::kNavigationSourceMaxAge ||
+	    (std::isfinite(_observation_watermark) && observation.time <= _observation_watermark)) {
+		++_late_navigation;
+		return;
+	}
+	const double latest = stampSeconds(_rtk.header.stamp);
+	if (observation.time == latest) return;
+	const agi::Vector<3> position(pose.position.x, pose.position.y, pose.position.z);
+	const agi::Quaternion attitude(pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z);
+	observation.position_variance = _mocap_position_variance;
+	observation.heading_variance = _mocap_heading_variance;
+	if (pose_covariance) {
+		observation.position_variance = agi::Vector<3>((*pose_covariance)[0], (*pose_covariance)[7], (*pose_covariance)[14]);
+		observation.heading_variance = (*pose_covariance)[35];
+	}
+	bool valid = frame_valid && position.allFinite() && attitude.coeffs().allFinite() && std::abs(attitude.norm() - 1.0) < 0.01 &&
+	             observation.position_variance.allFinite() && (observation.position_variance.array() > 0.0).all() &&
+	             std::isfinite(observation.heading_variance) && observation.heading_variance > 0.0;
+	auto& navigation = observation.navigation;
+	navigation.velocity.x = navigation.velocity.y = navigation.velocity.z = kUnknownTime;
+	observation.velocity_variance.setConstant(kUnknownTime);
+	if (valid) {
+		const agi::Matrix<3, 3> rotation = attitude.normalized().toRotationMatrix();
+		navigation.heading = std::atan2(rotation(1, 0), rotation(0, 0));
+		valid = std::hypot(rotation(1, 0), rotation(0, 0)) > 1e-6;
+		if (valid && twist) {
+			const auto& linear = twist->twist.linear;
+			const agi::Vector<3> velocity = rotation * agi::Vector<3>(linear.x, linear.y, linear.z);
+			const Eigen::Map<const Eigen::Matrix<double, 6, 6, Eigen::RowMajor>> twist_covariance(twist->covariance.data());
+			const agi::Matrix<3, 3> velocity_covariance = twist_covariance.topLeftCorner<3, 3>();
+			observation.velocity_variance = (rotation * velocity_covariance * rotation.transpose()).diagonal();
+			navigation.velocity.x = velocity.x();
+			navigation.velocity.y = velocity.y();
+			navigation.velocity.z = velocity.z();
+			valid = velocity.allFinite() && velocity_covariance.allFinite() &&
+			        velocity_covariance.isApprox(velocity_covariance.transpose()) &&
+			        velocity_covariance.llt().info() == Eigen::Success &&
+			        observation.velocity_variance.allFinite() && (observation.velocity_variance.array() > 0.0).all();
+		}
+	}
+	if (!valid) {
+		if (observation.time < latest) return;
+		_observations.clear();
+		_observation_watermark = observation.time;
+		_rtk = msg::Rtk();
+		_rtk.header.stamp = header.stamp;
+		_rtk_receive_time = kUnknownTime;
+		_mocap_initial_velocity.setConstant(kUnknownTime);
+		_imu_initialization->reset();
+		_navigation_readiness.revoke();
+		_readiness_reason = "Invalid mocap frame, pose, velocity or covariance";
+		publishState(_last_imu_receive_time);
+		return;
+	}
+
+	observation.receive_time = monotonicSeconds();
+	// OptiTrack world is the local ENU frame. Pose and yaw already use the controller's axes.
+	navigation.header = header;
+	navigation.header.frame_id = "odom";
+	navigation.position = pose.position;
+	navigation.heading_valid = true;
+	navigation.accuracy_ok = true;
+	const bool initializing = !_ekf->healthy();
+	if (initializing) {
+		while (!_observations.empty() && observation.time - _observations.front().time > SafetyGate::kNavigationSourceMaxAge)
+			_observations.pop_front();
+	}
+	if (!enqueueObservation(observation) || observation.time < latest) return;
+	if (_mocap_pose_only && initializing) {
+		// Use a short position baseline to check stationarity and seed velocity at startup.
+		// Once initialized, only IMU and the position/yaw observations estimate velocity.
+		const auto upper = std::upper_bound(_observations.cbegin(), _observations.cend(), observation.time - 0.10,
+		                                    [](double time, const Observation& sample) { return time < sample.time; });
+		_mocap_initial_velocity.setConstant(kUnknownTime);
+		if (upper != _observations.cbegin()) {
+			const auto& reference = *std::prev(upper);
+			const auto& p = reference.navigation.position;
+			_mocap_initial_velocity = (position - agi::Vector<3>(p.x, p.y, p.z)) / (observation.time - reference.time);
+		}
+	}
+	_rtk = navigation;
+	_rtk_receive_time = observation.receive_time;
+}
+
+bool StateFusionNode::enqueueObservation(const Observation& observation) {
 	const double age = now().seconds() - observation.time;
 	if (!std::isfinite(observation.time) || (_timing_checks && (age < -0.010 || age > (observation.barometer ? _baro_max_age : 0.3))) ||
 	    (std::isfinite(_observation_watermark) && observation.time <= _observation_watermark)) {
@@ -347,19 +477,21 @@ void StateFusionNode::enqueueObservation(const Observation& observation) {
 			++_late_barometer;
 		else
 			++_late_navigation;
-		return;
+		return false;
 	}
 	// At a shared timestamp GNSS runs first, then the scalar pressure update.
 	const auto less = [](const Observation& left, const Observation& right) {
 		return left.time < right.time || (left.time == right.time && left.barometer < right.barometer);
 	};
 	const auto position = std::lower_bound(_observations.begin(), _observations.end(), observation, less);
-	if (position != _observations.end() && position->time == observation.time && position->barometer == observation.barometer) return;
+	if (position != _observations.end() && position->time == observation.time && position->barometer == observation.barometer)
+		return false;
 	if (_observations.size() >= 1024) {
 		++_observation_overflows;
-		return;
+		return false;
 	}
 	_observations.insert(position, observation);
+	return true;
 }
 
 void StateFusionNode::resetBarometer(const std::string& reason) {
@@ -469,6 +601,7 @@ void StateFusionNode::processBarometer(const Observation& observation, double re
 
 void StateFusionNode::processObservations(double time, double received) {
 	const double started = monotonicSeconds();
+	const bool mocap = _navigation_source == "mocap";
 	// A current pressure sample can precede an IMU callback that is catching up.
 	// Check stream age against the ROS clock; the IMU stamp only advances the queue.
 	const double current_time = now().seconds();
@@ -509,7 +642,7 @@ void StateFusionNode::processObservations(double time, double received) {
 		const bool baro_height = _navigation_source == "gnss" && _gnss_use_baro_height && _baro_enabled && !_baro_stream_stale &&
 		                         _baro_reference->ready() && barometer.valid &&
 		                         SafetyGate::fresh(observation.time, barometer.stamp, _baro_max_age);
-		if (_navigation_source == "gnss") {
+		if (_navigation_source == "gnss" || mocap) {
 			if (_gnss_baro_height_active != baro_height) _accepted_navigation_updates = 0;
 			_gnss_baro_height_active = baro_height;
 			agi::Vector<3> position_variance = observation.position_variance;
@@ -535,27 +668,30 @@ void StateFusionNode::processObservations(double time, double received) {
 			        observation.time, measured_position, measured_velocity, navigation.heading, navigation.heading_valid,
 			        position_variance, velocity_variance, observation.heading_variance, _navigation_horizontal_nis_threshold,
 			        _navigation_height_nis_threshold, _navigation_vertical_velocity_nis_threshold,
-			        _navigation_position_nis_threshold, _navigation_velocity_nis_threshold, _navigation_heading_nis_threshold);
+			        _navigation_position_nis_threshold, _navigation_velocity_nis_threshold, _navigation_heading_nis_threshold,
+			        !_mocap_pose_only);
 			if (_navigation_diagnostics) publishNavigationUpdate(observation, processing_time);
-			const bool horizontal_accepted = result.committed && (result.accepted_groups & agi::EkfImu::kHorizontalGroup) ==
-			                                                             agi::EkfImu::kHorizontalGroup;
+			const auto horizontal_groups = _mocap_pose_only ? agi::EkfImu::kPositionGroup : agi::EkfImu::kHorizontalGroup;
+			const bool horizontal_accepted =
+			        result.committed && (result.accepted_groups & horizontal_groups) == horizontal_groups;
 			const bool heading_accepted = result.committed && (result.accepted_groups & agi::EkfImu::kHeadingGroup);
-			const auto vertical_groups = agi::EkfImu::kHeightGroup | agi::EkfImu::kVerticalVelocityGroup;
+			const auto vertical_groups =
+			        agi::EkfImu::kHeightGroup | (_mocap_pose_only ? 0 : agi::EkfImu::kVerticalVelocityGroup);
 			const bool vertical_accepted = result.committed && (result.accepted_groups & vertical_groups) == vertical_groups;
 			_gnss_vertical_recovery_pending = !baro_height && !vertical_accepted;
-			if (horizontal_accepted) _last_rtk_time = observation.time;
+			if (horizontal_accepted && (!mocap || (vertical_accepted && heading_accepted))) _last_rtk_time = observation.time;
 			_navigation_readiness.observe(horizontal_accepted && navigation.accuracy_ok && !_gnss_vertical_recovery_pending,
 			                              heading_accepted);
 			_accepted_navigation_updates = _navigation_readiness.consecutive();
 			if (!heading_accepted)
 				_readiness_reason =
-				        "GNSS heading unavailable or rejected; independent position and velocity updates retained";
+				        "Navigation heading unavailable or rejected; independent position and velocity updates retained";
 			else if (!horizontal_accepted)
-				_readiness_reason = "GNSS position or velocity rejected; bounded prediction or recovery required";
+				_readiness_reason = "Navigation position or velocity rejected; bounded prediction or recovery required";
 			else if (_gnss_vertical_recovery_pending)
-				_readiness_reason =
-				        "GNSS vertical recovery unavailable; waiting for accepted height and vertical velocity or "
-				        "barometer";
+				_readiness_reason = mocap ? "Mocap height or vertical velocity rejected"
+				                          : "GNSS vertical recovery unavailable; waiting for accepted height "
+				                            "and vertical velocity or barometer";
 			else
 				_readiness_reason = "Waiting for accepted navigation recovery updates and current covariance limits";
 			continue;
@@ -740,11 +876,11 @@ void StateFusionNode::publishBarometerStatus() {
 void StateFusionNode::publishNavigationUpdate(const Observation& observation, double processing_time) {
 	const auto diagnostic = observation.barometer ? _ekf->barometerDiagnostics() : _ekf->navigationDiagnostics();
 	msg::NavigationUpdate out;
-	out.observation_type = observation.barometer ? "barometer" : "gnss";
+	out.observation_type = observation.barometer ? "barometer" : _navigation_source == "mocap" ? "mocap" : "gnss";
 	out.header.stamp = rosStamp(observation.time);
 	out.header.frame_id = "odom";
 	out.clock_id = _clock_id;
-	out.navigation_session = _navigation.session_id + ":" + _navigation.source_session;
+	out.navigation_session = _navigation_source == "mocap" ? _mocap_session : _navigation.session_id + ":" + _navigation.source_session;
 	out.update_sequence = ++_navigation_update_sequence;
 	out.received_steady_time = observation.receive_time;
 	out.processing_steady_time = processing_time;
@@ -789,7 +925,8 @@ bool StateFusionNode::navigationFresh(double time, double received) const {
 	                     (std::isfinite(time) && fix_time > time && fix_time - time <= 0.010);
 	return (get_parameter("use_sim_time").as_bool() || SafetyGate::fresh(received, _rtk_receive_time, 0.3)) && aligned &&
 	       _rtk.header.frame_id == "odom" &&
-	       (_navigation_source == "gnss" ? _navigation.clock_aligned : (_rtk.fixed && _rtk.accuracy_ok));
+	       (_navigation_source == "gnss" ? _navigation.clock_aligned
+	                                     : (_navigation_source == "mocap" || _rtk.fixed) && _rtk.accuracy_ok);
 }
 
 bool StateFusionNode::covarianceReady(const agi::EkfImu::NavigationQuality& quality) const {
@@ -868,16 +1005,18 @@ void StateFusionNode::onImu(sensor_msgs::msg::Imu::ConstSharedPtr message) {
 	const bool valid_fix =
 	        navigation_fresh && fix_time <= time && (!std::isfinite(_last_navigation_attempt) || fix_time > _last_navigation_attempt);
 	const agi::Vector<3> position(_rtk.position.x, _rtk.position.y, _rtk.position.z);
-	const agi::Vector<3> velocity(_rtk.velocity.x, _rtk.velocity.y, _rtk.velocity.z);
+	const agi::Vector<3> velocity = _mocap_pose_only ? _mocap_initial_velocity
+	                                              : agi::Vector<3>(_rtk.velocity.x, _rtk.velocity.y, _rtk.velocity.z);
 	const bool heading_valid = _rtk.heading_valid && std::isfinite(_rtk.heading);
-	if (!navigation_fresh || (_navigation_source == "gnss" && !_rtk.accuracy_ok)) {
+	const bool local_navigation = _navigation_source != "rtk";
+	if (!navigation_fresh || (local_navigation && !_rtk.accuracy_ok)) {
 		_accepted_navigation_updates = 0;
 		_navigation_readiness.revoke();
 	}
 
 	if (!_ekf->healthy()) {
 		_state.t = time;
-		if (_navigation_source == "gnss") {
+		if (local_navigation) {
 			const bool disarmed = disarmedAuthorityFresh(received);
 			if (!disarmed || !navigation_fresh || !heading_valid || !position.allFinite() || !velocity.allFinite() ||
 			    velocity.norm() > _initialization_max_speed) {
@@ -888,6 +1027,8 @@ void StateFusionNode::onImu(sensor_msgs::msg::Imu::ConstSharedPtr message) {
 					_readiness_reason = "Initialization blocked: navigation stale or revoked";
 				else if (!heading_valid)
 					_readiness_reason = "Initialization blocked: heading invalid";
+				else if (_mocap_pose_only && !velocity.allFinite())
+					_readiness_reason = "Waiting for mocap motion check";
 				else if (!position.allFinite() || !velocity.allFinite())
 					_readiness_reason = "Initialization blocked: nonfinite navigation position or velocity";
 				else
@@ -919,7 +1060,7 @@ void StateFusionNode::onImu(sensor_msgs::msg::Imu::ConstSharedPtr message) {
 		_state.q(_ahrs->attitude());
 		_state.q(agi::Quaternion(Eigen::AngleAxis<agi::Scalar>(_rtk.heading - _state.getYaw(), agi::Vector<3>::UnitZ())) *
 		         _state.q());
-		_state.bw = _navigation_source == "gnss" ? _imu_initialization->gyroBias() : _ahrs->gyroBias();
+		_state.bw = local_navigation ? _imu_initialization->gyroBias() : _ahrs->gyroBias();
 		if (!_ekf->initialize(_state) || !_ekf->addImu(imu)) {
 			reset("EKF initialization failed");
 			_state.t = time;
@@ -952,7 +1093,9 @@ void StateFusionNode::onImu(sensor_msgs::msg::Imu::ConstSharedPtr message) {
 
 void StateFusionNode::publishState(double imu_receive_time) {
 	msg::FusedState out;
-	out.state_source = "ros_ekf";
+	const bool mocap = _navigation_source == "mocap";
+	const bool local_navigation = _navigation_source != "rtk";
+	out.state_source = mocap ? "mocap" : "ros_ekf";
 	out.acceleration_available = true;
 	out.header.stamp = rosStamp(std::isfinite(_state.t) ? _state.t : now().seconds());
 	out.header.frame_id = "odom";
@@ -981,9 +1124,10 @@ void StateFusionNode::publishState(double imu_receive_time) {
 		out.rtk_stamp = rosStamp(_last_rtk_time);
 	}
 	out.navigation_source = _navigation_source;
-	out.navigation_session = _navigation.session_id + ":" + _navigation.source_session;
+	out.navigation_session = mocap ? _mocap_session : _navigation.session_id + ":" + _navigation.source_session;
 	out.fix_type = _navigation_source == "gnss" ? _navigation.fix_type : (_rtk.fixed ? 6 : 0);
-	out.clock_aligned = _navigation_source == "gnss" ? _navigation.clock_aligned : _rtk.synchronized;
+	out.clock_aligned = _navigation_source == "gnss" ? _navigation.clock_aligned
+	                                                : mocap ? navigationFresh(_state.t, imu_receive_time) : _rtk.synchronized;
 	out.accuracy_known = _navigation_source == "gnss" ? _navigation.accuracy_known : _rtk.accuracy_ok;
 	out.navigation_valid =
 	        std::isfinite(_last_rtk_time) &&
@@ -1007,7 +1151,7 @@ void StateFusionNode::publishState(double imu_receive_time) {
 	                            out.navigation_accuracy_ok && out.clock_aligned && !_gnss_vertical_recovery_pending &&
 	                            (_navigation_source == "rtk" || (quality.stamp == _state.t && covarianceReady(quality)));
 	out.navigation_ready = _navigation_source == "rtk" ? evidence_valid : _navigation_readiness.evaluate(evidence_valid);
-	if (_navigation_source == "gnss") _accepted_navigation_updates = _navigation_readiness.consecutive();
+	if (local_navigation) _accepted_navigation_updates = _navigation_readiness.consecutive();
 	if (std::isfinite(quality.stamp)) out.covariance_stamp = rosStamp(quality.stamp);
 	for (int i = 0; i < 3; ++i) {
 		out.position_variance[i] = quality.position_variance(i);
@@ -1015,7 +1159,7 @@ void StateFusionNode::publishState(double imu_receive_time) {
 	}
 	out.heading_variance = quality.heading_variance;
 	out.navigation_innovation_squared =
-	        _navigation_source == "gnss" ? posterior_quality.horizontal.innovation_squared : posterior_quality.innovation_squared;
+	        local_navigation ? posterior_quality.horizontal.innovation_squared : posterior_quality.innovation_squared;
 	out.navigation_rejections = quality.rejected_updates;
 	out.navigation_accepted_updates = _accepted_navigation_updates;
 	out.heading_trusted = heading_trusted;
@@ -1039,24 +1183,26 @@ void StateFusionNode::publishState(double imu_receive_time) {
 	out.estimator_ready = out.initialized && out.imu_ready && out.navigation_ready;
 	out.readiness_reason = _readiness_reason;
 	if (out.initialized) {
-		if (_navigation_source == "gnss" && !_navigation.observation_valid) {
+		if ((_navigation_source == "gnss" && !_navigation.observation_valid) || (mocap && !_rtk.accuracy_ok)) {
 			out.readiness_reason = _readiness_reason;
 		} else if (!out.heading_valid) {
-			out.readiness_reason = "GNSS position/velocity may update; heading unavailable";
+			out.readiness_reason = "Navigation heading unavailable";
 		} else if (!out.navigation_valid) {
 			out.readiness_reason = "Navigation unavailable, stale or clock alignment lost";
 		} else if (!heading_trusted) {
-			out.readiness_reason = "GNSS position/velocity may update; heading rejected or stale";
+			out.readiness_reason = "Navigation heading rejected or stale";
 		} else if (_gnss_vertical_recovery_pending) {
-			out.readiness_reason = "GNSS vertical recovery unavailable; waiting for accepted 3D navigation or barometer";
+			out.readiness_reason = mocap ? "Mocap height or vertical velocity rejected"
+			                             : "GNSS vertical recovery unavailable; waiting for accepted 3D navigation "
+			                               "or barometer";
 		} else if (!out.navigation_accuracy_ok) {
 			out.readiness_reason = "GNSS accuracy unknown, above limits, or flight accuracy limits unconfigured";
-		} else if (_navigation_source == "gnss" && !covarianceReady(quality)) {
+		} else if (local_navigation && !covarianceReady(quality)) {
 			out.readiness_reason = "Estimator covariance invalid, above limits, or flight covariance limits unconfigured";
 		} else if (out.estimator_ready) {
 			out.readiness_reason =
 			        _navigation_readiness.phase() == NavigationReadiness::Phase::kCoasting
-			                ? "One GNSS rejection; bounded prediction within fresh evidence and covariance limits"
+			                ? "One navigation rejection; bounded prediction within fresh evidence and covariance limits"
 			                : "Navigation and estimator satisfy configured readiness checks";
 		}
 	}

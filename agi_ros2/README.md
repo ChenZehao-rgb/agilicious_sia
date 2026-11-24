@@ -385,6 +385,34 @@ MSL 对齐是 FC 坐标定义的一致性，不是对 GNSS 海拔/融合绝对�
 
 ## CM5 实机：诊断、影子、悬停
 
+OptiTrack 可以作为树莓派 EKF 的导航观测源。先在树莓派上确认桥接 topic 的
+消息类型和速率，再用影子模式检查融合结果：
+
+```bash
+ros2 topic info /cm5/pose -v
+ros2 topic echo /cm5/pose --once
+ros2 topic hz /cm5/pose
+ros2 topic delay /cm5/pose
+./agi_ros2/scripts/launch.sh mode:=hardware state_source:=mocap shadow_only:=true
+```
+
+用 `mocap_topic:=/实际话题` 或配置项 `state.mocap_topic` 指定其他名称。
+默认输入为 `geometry_msgs/msg/PoseStamped`，`frame_id=world`，坐标单位为米，
+Z 向上，机头朝 +X 对应 yaw 为零。融合节点让本地 `odom` 使用相同原点和轴向。
+飞行中 EKF 用 IMU 和位置观测估计速度，初始化时用短时间内的位置变化检查机体是否静止。
+位姿没有协方差字段，默认观测标准差为 0.02 m 和 0.02 rad，可用
+`fusion.mocap_position_stddev_m` 和 `fusion.mocap_yaw_stddev_rad` 调整。
+
+如果桥接端提供 `nav_msgs/msg/Odometry`，设置 `state.mocap_message_type: odometry`。
+该模式默认订阅 `/sensors/mocap/odometry`，要求父坐标系 `odom`、子坐标系 `base_link`，
+以及有效的位置、yaw、线速度协方差。融合节点把线速度和协方差旋转到场地坐标。
+
+桥接端把采样时间映射到树莓派 ROS 系统时间写入 `header.stamp`，并在跟踪无效时停止送出有效帧。
+使用 `state.mocap_observation_delay` 配置重排窗口（秒，默认 0.05），可先从记录的采样到达延迟判断窗口是否合适。
+在 `/fused_state` 查看 `navigation_ready` 和 `readiness_reason`。影子检查包括三轴平移、原地转向和遮挡，
+以及按场地坐标设置围栏。场地原点或刚体安装定义改变后需重启估计器并静止初始化。
+硬件也可用 `state_source:=gnss` 选择原有 ROS GNSS 融合，`ros_ekf` 仍是该路径的兼容写法。
+
 硬件入口不再以 NTP 同步状态阻止启动，也不自动修改系统校时服务。
 采用开机联网校时、测试期间关闭自动校时的流程，见[实机测试前校时](MAP_UI.zh-CN.md#实机测试前校时)。
 运行中的时钟跳变保护、飞控 TIMESYNC 和原有控制准入检查保持不变。
@@ -674,7 +702,7 @@ SITL RC 100 ms、计算预算 8 ms 和 50 个连续健康预热周期保持不�
 | `/sensors/mavlink/status` | IMU/GPS 频率、TIMESYNC、串口/CRC/源ID错误及迟到样本 |
 | `/navigation/status`、`/navigation/origin` | 原点、高度/航向声明、精度未知或超限原因 |
 | `/fused_state` | readiness、恢复阶段、各组接受时刻、实际 ba/bw、同状态历元的当前协方差与独立保留的延迟后验质量 |
-| `/fusion/navigation/update` | `navigation_diagnostics=true` 时输出每次 GNSS/气压的 z、h、H、P、R、S、白化创新、分组 NIS 与逐行校正贡献；矩阵 row-major |
+| `/fusion/navigation/update` | `navigation_diagnostics=true` 时输出 GNSS、动捕或气压更新的观测、协方差、分组 NIS 与逐行校正贡献。矩阵采用行优先布局 |
 | `/msp/decoded_state`、`/health/status` | 配置、实体 AUX、profile、模式冲突、电压、50 ms timeout 回读 |
 | `/computation_status` | controller_type/controller_success、预热、参考状态/时间、solve_seconds、cycle_seconds 和输入年龄；mpc_success 为弃用兼容别名 |
 | `/output_status` | override_active、当前 reason、保留的 last_fault、write_seconds、command_age |

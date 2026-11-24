@@ -136,12 +136,13 @@ public:
 	            NavigationMeasurementMode mode = NavigationMeasurementMode::kFull3d);
 	// Gate position XY, velocity XY, heading, height and vertical velocity independently from one prior.
 	// horizontal_nis_limit is retained for aggregate diagnostics only; it does not veto the independent groups.
-	// Aggregate navigation acceptance requires position and velocity, while heading readiness is a caller policy.
+	// Pose sources can omit velocity updates. Heading readiness is a caller policy.
 	NavigationUpdateResult addNavigation(Scalar time, const Vector<3>& position, const Vector<3>& velocity, Scalar heading,
 	                                     bool heading_valid, const Vector<3>& position_variance, const Vector<3>& velocity_variance,
 	                                     Scalar heading_variance, Scalar horizontal_nis_limit, Scalar height_nis_limit,
 	                                     Scalar vertical_velocity_nis_limit, Scalar position_nis_limit = 13.815510557964274,
-	                                     Scalar velocity_nis_limit = 13.815510557964274, Scalar heading_nis_limit = 10.827566170662733);
+	                                     Scalar velocity_nis_limit = 13.815510557964274, Scalar heading_nis_limit = 10.827566170662733,
+	                                     bool use_velocity = true);
 
 	// Posterior covariance and innovation at stamp; not a claim of convergence.
 	NavigationQuality navigationQuality();

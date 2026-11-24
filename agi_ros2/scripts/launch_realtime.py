@@ -88,7 +88,7 @@ def expected_nodes(arguments):
     path = Path(profiles[0]) if profiles and profiles[0] else ROOT / 'agi_ros2/config/hardware.yaml'
     profile = yaml.safe_load(path.read_text())
     source = sources[0] if sources and sources[0] else profile.get('state', {}).get('source', 'ros_ekf')
-    if source not in ('ros_ekf', 'fc_fused'):
+    if source not in ('ros_ekf', 'fc_fused', 'gnss', 'mocap'):
         raise RuntimeError('Invalid state source')
     estimator = 'fc_state_adapter_node' if source == 'fc_fused' else 'state_fusion_node'
     return {'mavlink_sensor_node', estimator, 'control_node', 'command_output_node'}

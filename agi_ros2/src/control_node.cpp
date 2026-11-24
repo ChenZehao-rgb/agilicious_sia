@@ -40,7 +40,8 @@ ControlNode::ControlNode()
 	shadow_descriptor.read_only = true;
 	_mode = declare_parameter<std::string>("mode", "sitl", shadow_descriptor);
 	const auto profile = loadRuntimeConfig(*this, _mode);
-	_observation_delay = declareObservationDelay(*this, profile);
+	_navigation_policy = declareNavigationPolicy(*this, profile, _mode);
+	_observation_delay = declareObservationDelay(*this, profile, false, _navigation_policy == agi::hardware::NavigationPolicy::Mocap);
 	const auto geofence = [this, &profile, &shadow_descriptor](const char* name) {
 		std::vector<double> bounds(3, 0.0);
 		if (profile && profile->section("evidence")[name].isDefined()) {
@@ -57,7 +58,6 @@ ControlNode::ControlNode()
 	_geofence_max = geofence("geofence_max");
 	_shadow_only = declare_parameter<bool>("shadow_only", profile ? profile->section("flight")["shadow_only"].as<bool>() : false,
 	                                       shadow_descriptor);
-	_navigation_policy = declareNavigationPolicy(*this, profile, _mode);
 	_fc_event_control = _navigation_policy == agi::hardware::NavigationPolicy::FcFused;
 	if (_shadow_only && _mode != "hardware") throw std::invalid_argument("shadow_only requires hardware mode");
 	if (_mode != "sitl" && _mode != "hardware") {
@@ -705,10 +705,13 @@ void ControlNode::runCycle(bool computation_requested) {
 	evidence.estimator_ready = health_fresh && _state.estimator_ready && (_mode == "hardware" || _health.estimator_ready);
 	evidence.clock_aligned = _state.clock_aligned;
 	evidence.accuracy_known = _state.accuracy_known;
+	const bool mocap = _navigation_policy == agi::hardware::NavigationPolicy::Mocap;
+	const bool local_navigation = mocap ? _state.state_source == "mocap" && _state.navigation_source == "mocap"
+	                                    : _state.navigation_source == "gnss";
 	evidence.navigation_ready = health_fresh && (_mode == "hardware" || _health.navigation_ready) && _state.navigation_ready &&
-	                            _state.navigation_source == "gnss" && _state.fix_type >= 3 && _state.fix_type <= 6 &&
+	                            local_navigation && (mocap || (_state.fix_type >= 3 && _state.fix_type <= 6)) &&
 	                            timely(wall, _state.rtk_receive_time, .3);
-	if (_navigation_policy == agi::hardware::NavigationPolicy::Gnss) evidence.accuracy_ok = _state.navigation_accuracy_ok;
+	if (agi::hardware::usesLocalNavigation(_navigation_policy)) evidence.accuracy_ok = _state.navigation_accuracy_ok;
 	evidence.config_verified = health_fresh && _health.config_verified;
 	evidence.thrust_calibrated = health_fresh && _health.thrust_calibrated && output_fresh && _output.thrust_calibrated;
 	evidence.thrust_mapping_ready = health_fresh && _health.thrust_mapping_ready && output_fresh && _output.thrust_mapping_ready;
@@ -721,7 +724,8 @@ void ControlNode::runCycle(bool computation_requested) {
 	}
 	evidence.msp_healthy = health_fresh && _health.transport_healthy && output_fresh && _output.transport_healthy;
 	bool navigation_valid =
-	        _state.navigation_source == "gnss" && _state.navigation_valid && _state.clock_aligned && _state.heading_valid &&
+	        local_navigation && _state.navigation_valid && _state.clock_aligned && _state.heading_valid &&
+	        (!mocap || (evidence.navigation_ready && evidence.estimator_ready && evidence.imu_ready)) &&
 	        timely(_control_time, stampSeconds(_state.rtk_stamp), SafetyGate::acceptedNavigationMaxAge(_observation_delay)) &&
 	        timely(_control_time, stampSeconds(_state.navigation_sample_stamp), .3) && timely(wall, _state.rtk_receive_time, .3) &&
 	        timely(wall, _state.imu_receive_time, .010);
