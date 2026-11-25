@@ -29,9 +29,11 @@ namespace {
 constexpr double kUnknownTime = std::numeric_limits<double>::quiet_NaN();
 constexpr double kRadiansToDegrees = 180.0 / 3.14159265358979323846;
 constexpr double kGravity = 9.8066;
+constexpr double kMocapStateMaxAge = 0.025;
 constexpr std::array<uint16_t, 4> kIdleChannels = {1500, 1500, 1000, 1500};
-using agi::hardware::monotonicSeconds;
+using agi::hardware::NavigationPolicy;
 using agi::hardware::SafetyGate;
+using agi::hardware::monotonicSeconds;
 }  // namespace
 
 CommandOutputNode::CommandOutputNode()
@@ -194,23 +196,17 @@ CommandOutputNode::CommandOutputNode()
 			processOutput();
 		}
 	});
-	if (_navigation_policy == agi::hardware::NavigationPolicy::FcFused) {
-		_fc_state_sub = create_subscription<msg::FusedState>("fused_state", 1, [this](msg::FusedState::ConstSharedPtr s) {
-			const bool changed =
-			        _fc_state.reset_counter != s->reset_counter || _fc_state.navigation_session != s->navigation_session;
-			_fc_state = *s;
-			if (changed || !s->fc_state_valid) processOutput();
-		});
+	if (policy == NavigationPolicy::FcFused || policy == NavigationPolicy::Mocap) {
+		_fused_state_sub = create_subscription<msg::FusedState>(
+		        "fused_state", 1, std::bind(&CommandOutputNode::onFusedState, this, std::placeholders::_1));
 	}
 	_health_sub = create_subscription<msg::Health>("health", 1, [this](msg::Health::ConstSharedPtr message) {
 		_health = *message;
 		_health_receive_time = monotonicSeconds();
 		const bool navigation_ready =
-		        _navigation_policy == agi::hardware::NavigationPolicy::FcFused ? _health.fc_estimator_healthy
-			: _navigation_policy == agi::hardware::NavigationPolicy::Mocap
-		                ? (_health.state_source == "mocap" && _health.imu_ready && _health.estimator_ready &&
-		                   _health.navigation_ready)
-			: _navigation_policy == agi::hardware::NavigationPolicy::Gnss
+		        _navigation_policy == NavigationPolicy::FcFused ? _health.fc_estimator_healthy
+			: _navigation_policy == NavigationPolicy::Mocap ? _health.fc_imu_ready
+			: _navigation_policy == NavigationPolicy::Gnss
 		                ? (_mode == "hardware" ? _health.fc_imu_ready
 		                                       : (_health.imu_ready && _health.estimator_ready && _health.navigation_ready))
 		                : (_health.imu_calibrated && _health.converged);
@@ -306,6 +302,24 @@ void CommandOutputNode::onCommand(msg::ControlCommand::ConstSharedPtr message) {
 	_timing_pub->publish(timing);
 }
 
+void CommandOutputNode::onFusedState(msg::FusedState::ConstSharedPtr message) {
+	const bool changed = _fused_state.reset_counter != message->reset_counter ||
+	                     _fused_state.navigation_session != message->navigation_session;
+	if (_navigation_policy == NavigationPolicy::FcFused) {
+		_fused_state = *message;
+		if (changed || !message->fc_state_valid) processOutput();
+		return;
+	}
+	const double wall = monotonicSeconds();
+	const bool was_ready = mocapStateReady(wall);
+	_fused_state = *message;
+	if (changed) {
+		// A reset or session change invalidates the cached command.
+		_mocap_epoch_observed_time = wall;
+	}
+	if (changed || ((was_ready || _override_active) && !mocapStateReady(wall))) processOutput();
+}
+
 std::array<uint16_t, 4> CommandOutputNode::mapCommand() const {
 	if (!std::isfinite(_command.total_thrust) || _command.total_thrust < 0 || !std::isfinite(_command.body_rates.x) ||
 	    !std::isfinite(_command.body_rates.y) || !std::isfinite(_command.body_rates.z)) {
@@ -344,6 +358,15 @@ void CommandOutputNode::reportFault(const std::string& reason) {
 	++_fault_count;
 	_reason = reason;
 	_last_fault = reason;
+}
+
+bool CommandOutputNode::mocapStateReady(double wall) const {
+	const auto& state = _fused_state;
+	return state.clock_id == _clock_id && state.header.frame_id == "odom" && state.state_source == "mocap" &&
+	       state.navigation_source == "mocap" && !state.navigation_session.empty() && state.initialized && state.imu_ready &&
+	       state.estimator_ready && state.navigation_ready && state.navigation_accuracy_ok && state.accuracy_known &&
+	       state.heading_valid && state.clock_aligned && SafetyGate::fresh(wall, state.imu_sample_steady_time, kMocapStateMaxAge) &&
+	       SafetyGate::fresh(wall, state.published_steady_time, kMocapStateMaxAge);
 }
 
 void CommandOutputNode::processOutput(bool new_command) {
@@ -425,14 +448,16 @@ void CommandOutputNode::processOutput(bool new_command) {
 	evidence.imu_ready = evidence.imu_ready && (_mode == "hardware" ? _health.fc_imu_ready : _health.imu_ready);
 	evidence.estimator_ready = evidence.estimator_ready && (_mode == "hardware" || _health.estimator_ready);
 	evidence.navigation_ready = evidence.navigation_ready && (_mode == "hardware" || _health.navigation_ready);
-	if (_navigation_policy == agi::hardware::NavigationPolicy::Mocap)
-		evidence.navigation_ready = evidence.navigation_ready && _health.state_source == "mocap" && _health.navigation_ready &&
-		                            _health.estimator_ready && _health.imu_ready;
-	if (_navigation_policy == agi::hardware::NavigationPolicy::FcFused) {
+	if (_navigation_policy == NavigationPolicy::Mocap) {
+		const double command_state_time = _command.state_published_steady_time;
+		evidence.navigation_ready = evidence.navigation_ready && mocapStateReady(wall) &&
+		                            command_state_time >= _mocap_epoch_observed_time && command_state_time <= _command.evidence.now;
+	}
+	if (_navigation_policy == NavigationPolicy::FcFused) {
 		agi::hardware::Evidence latest;
 		latest.now = wall;
-		setFcEvidence(_fc_state, latest);
-		evidence.fc_valid = evidence.fc_valid && _fc_state.clock_id == _clock_id &&
+		setFcEvidence(_fused_state, latest);
+		evidence.fc_valid = evidence.fc_valid && _fused_state.clock_id == _clock_id &&
 		                    !SafetyGate::fcFailure(latest, agi::hardware::FcStateCheck::Hold) &&
 		                    evidence.fc_session == latest.fc_session && evidence.fc_generation == latest.fc_generation &&
 		                    evidence.fc_reset_counter == latest.fc_reset_counter;
@@ -533,7 +558,8 @@ void CommandOutputNode::watchdog() {
 	const double safety_now = _simulation_time ? ros_time : wall;
 	// Source-sample hold expiry and command expiry use different epochs.
 	// Recheck both even if an adapter invalid event is overwritten at depth 1.
-	if (_navigation_policy == agi::hardware::NavigationPolicy::FcFused || !_timing_checks ||
+	if (_navigation_policy == NavigationPolicy::FcFused || !_timing_checks ||
+	    (_navigation_policy == NavigationPolicy::Mocap && _override_active && !mocapStateReady(wall)) ||
 	    !timely(wall, _command_receive_time, _simulation_time ? kSitlWallTimeout : 0.025) ||
 	    !timely(safety_now, _command.evidence.now, 0.025)) {
 		processOutput();

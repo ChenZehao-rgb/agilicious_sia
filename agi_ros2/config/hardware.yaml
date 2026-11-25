@@ -8,6 +8,7 @@ mode: hardware
 state:
   # fc_fused/gnss/mocap
   source: fc_fused
+  mocap_observation_delay: 0.05  # 重排窗口（秒），融合、控制和输出共用。
 flight:
   trajectory: ''
   thrust_model: quadratic
@@ -136,6 +137,10 @@ fusion:
   # Separate 99.9% one-dimensional gates for height and vertical velocity.
   navigation_height_nis_threshold: 10.828
   navigation_vertical_velocity_nis_threshold: 10.828
+  # Mocap-only gates for XY position, height, and yaw.
+  mocap_position_nis_threshold: 16.0
+  mocap_height_nis_threshold: 12.5
+  mocap_heading_nis_threshold: 12.5
   gnss_height_variance_floor: 18.0
   gnss_height_variance_scale: 4.5
   gnss_vertical_velocity_variance_floor: 0.09

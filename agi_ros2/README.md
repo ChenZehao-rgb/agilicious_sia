@@ -408,7 +408,12 @@ Z 向上，机头朝 +X 对应 yaw 为零。融合节点让本地 `odom` 使用�
 以及有效的位置、yaw、线速度协方差。融合节点把线速度和协方差旋转到场地坐标。
 
 桥接端把采样时间映射到树莓派 ROS 系统时间写入 `header.stamp`，并在跟踪无效时停止送出有效帧。
-使用 `state.mocap_observation_delay` 配置重排窗口（秒，默认 0.05），可先从记录的采样到达延迟判断窗口是否合适。
+动捕模式下，融合、控制和输出节点共用 `state.mocap_observation_delay`（秒，默认 0.05）。
+可先从记录的采样到达延迟判断窗口是否合适。GNSS 使用 `fusion.observation_delay`。
+动捕的 XY、高度与 yaw 创新门槛分别由 `fusion.mocap_position_nis_threshold`、
+`fusion.mocap_height_nis_threshold` 和 `fusion.mocap_heading_nis_threshold` 设置。
+硬件配置值分别为 16.0、12.5、12.5。旧配置缺少动捕专用项时沿用对应的 `navigation_*` 参数。
+输出节点直接检查 `/fused_state` 的动捕就绪标志、状态采样和发布时间，并从 `/health` 获取飞控 IMU、电池和链路等证据。
 在 `/fused_state` 查看 `navigation_ready` 和 `readiness_reason`。影子检查包括三轴平移、原地转向和遮挡，
 以及按场地坐标设置围栏。场地原点或刚体安装定义改变后需重启估计器并静止初始化。
 硬件也可用 `state_source:=gnss` 选择原有 ROS GNSS 融合，`ros_ekf` 仍是该路径的兼容写法。

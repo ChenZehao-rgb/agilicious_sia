@@ -153,6 +153,11 @@ StateFusionNode::StateFusionNode()
 	_navigation_horizontal_nis_threshold = positive("navigation_horizontal_nis_threshold", 18.46682695290317);
 	_navigation_height_nis_threshold = positive("navigation_height_nis_threshold", 10.828);
 	_navigation_vertical_velocity_nis_threshold = positive("navigation_vertical_velocity_nis_threshold", 10.828);
+	if (mocap) {
+		_navigation_position_nis_threshold = positive("mocap_position_nis_threshold", _navigation_position_nis_threshold);
+		_navigation_height_nis_threshold = positive("mocap_height_nis_threshold", _navigation_height_nis_threshold);
+		_navigation_heading_nis_threshold = positive("mocap_heading_nis_threshold", _navigation_heading_nis_threshold);
+	}
 	_gnss_height_variance_floor = positive("gnss_height_variance_floor", 18.0);
 	_gnss_height_variance_scale = positive("gnss_height_variance_scale", 4.5);
 	_gnss_vertical_velocity_variance_floor = positive("gnss_vertical_velocity_variance_floor", 0.09);

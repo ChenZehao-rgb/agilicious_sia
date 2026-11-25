@@ -34,6 +34,8 @@ public:
 private:
 	void loadThrustTable(const std::string& filename);
 	void onCommand(msg::ControlCommand::ConstSharedPtr message);
+	void onFusedState(msg::FusedState::ConstSharedPtr message);
+	bool mocapStateReady(double wall) const;
 	void processOutput(bool new_command = false);
 	void watchdog();
 	void publishStatus();
@@ -66,8 +68,9 @@ private:
 	msg::ControlCommand _command;
 	msg::Authority _authority;
 	msg::Health _health;
-	msg::FusedState _fc_state;
-	rclcpp::Subscription<msg::FusedState>::SharedPtr _fc_state_sub;
+	msg::FusedState _fused_state;
+	rclcpp::Subscription<msg::FusedState>::SharedPtr _fused_state_sub;
+	double _mocap_epoch_observed_time = NAN;
 	double _command_receive_time;
 	double _output_check_time = NAN;
 	double _authority_receive_time;

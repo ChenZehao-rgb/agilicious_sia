@@ -21,7 +21,7 @@ import rclpy
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu
 
-from agi_ros2.msg import Authority, FusedState, Health, NavigationUpdate, OutputStatus
+from agi_ros2.msg import Authority, ControlCommand, FusedState, Health, NavigationUpdate, OutputStatus
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / 'agi_ros2/config/hardware.yaml'
@@ -47,11 +47,20 @@ class LaunchTest(unittest.TestCase):
             action = mocap[name]
             key = 'state_source' if name == 'mavlink_sensor_node' else 'navigation_source'
             self.assertEqual(action[key], 'mocap')
+            self.assertNotIn('observation_delay', action)
         self.assertEqual(mocap['state_fusion_node']['mocap_topic'], '/camera/pose')
+        self.assertEqual(mocap['state_fusion_node']['mocap_position_nis_threshold'], 16.)
+        self.assertEqual(mocap['state_fusion_node']['mocap_height_nis_threshold'], 12.5)
+        self.assertEqual(mocap['state_fusion_node']['mocap_heading_nis_threshold'], 12.5)
         self.assertGreater(mocap['state_fusion_node']['imu_initialization_duration'], 1000 / 300)
         self.assertIn('fc_state_adapter_node', self.nodes('hardware', ''))
         self.assertEqual(self.nodes('hardware', 'gnss').keys(), self.nodes('hardware', 'ros_ekf').keys())
-        self.assertIn('gnss_adapter.py', self.nodes('hardware', 'gnss'))
+        gnss = self.nodes('hardware', 'gnss')
+        self.assertIn('gnss_adapter.py', gnss)
+        self.assertEqual(gnss['state_fusion_node']['observation_delay'], .20)
+        self.assertAlmostEqual(gnss['state_fusion_node']['navigation_position_nis_threshold'], 13.81551, places=5)
+        self.assertEqual(gnss['state_fusion_node']['navigation_height_nis_threshold'], 10.828)
+        self.assertAlmostEqual(gnss['state_fusion_node']['navigation_heading_nis_threshold'], 10.82757, places=5)
         self.assertIn('fc_state_adapter_node', self.nodes('sitl', 'fc_fused'))
         self.assertIn('state_fusion_node', self.nodes('sitl', 'ros_ekf'))
         with self.assertRaises(ValueError):
@@ -69,9 +78,9 @@ class PipelineTest(unittest.TestCase):
         self.namespace = '/mocap_test_' + uuid.uuid4().hex
         self.node = rclpy.create_node('mocap_pipeline_test', namespace=self.namespace)
         self.addCleanup(self.node.destroy_node)
-        self.master, slave = pty.openpty()
+        self.master, self.slave = pty.openpty()
         self.addCleanup(os.close, self.master)
-        self.addCleanup(os.close, slave)
+        self.addCleanup(os.close, self.slave)
         os.set_blocking(self.master, False)
         self.clock_id = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         self.imu = self.node.create_publisher(Imu, 'sensors/imu', qos_profile_sensor_data)
@@ -83,6 +92,8 @@ class PipelineTest(unittest.TestCase):
         self.node.create_subscription(NavigationUpdate, 'fusion/navigation/update', self.on_update, qos_profile_sensor_data)
         self.node.create_subscription(OutputStatus, 'output_status', self.on_output, 1)
         self.armed = self.auto = False
+        self.fc_imu_ready = True
+        self.health_fusion_ready = None
         self.bytes_written = 0
         self.log = tempfile.TemporaryFile(mode='w+')
         self.addCleanup(self.log.close)
@@ -90,12 +101,16 @@ class PipelineTest(unittest.TestCase):
         self.start('state_fusion_node', navigation_diagnostics='true', imu_initialization_duration=0.4,
                    imu_initialization_samples=80, **format_params)
         self.start('control_node', shadow_only='false', geofence_min='[-10., -10., -10.]', geofence_max='[10., 10., 10.]')
-        self.start('command_output_node', shadow_only='false', device=os.ttyname(slave))
 
-    def start(self, name, **params):
+    def start_output(self, remaps=()):
+        self.start('command_output_node', remaps=remaps, shadow_only='false', device=os.ttyname(self.slave))
+
+    def start(self, name, remaps=(), **params):
         args = [str(BIN / name), '--ros-args', '-r', f'__ns:={self.namespace}']
         if name == 'state_fusion_node':
             args.extend(('-r', f'/cm5/pose:={self.namespace}/cm5/pose'))
+        for remap in remaps:
+            args.extend(('-r', remap))
         for key, value in dict(mode='hardware', navigation_source='mocap', runtime_config=PROFILE, **params).items():
             args.extend(('-p', f'{key}:={value}'))
         process = subprocess.Popen(args, stdout=self.log, stderr=self.log)
@@ -166,8 +181,11 @@ class PipelineTest(unittest.TestCase):
                 health.header.stamp = health.battery_stamp = now.to_msg()
                 health.state_source = 'mocap'
                 health.battery_voltage = 21.6
-                health.fc_imu_ready = health.transport_healthy = health.thrust_mapping_ready = True
-                if self.fused:
+                health.fc_imu_ready = self.fc_imu_ready
+                health.transport_healthy = health.thrust_mapping_ready = True
+                if self.health_fusion_ready is not None:
+                    health.imu_ready = health.estimator_ready = health.navigation_ready = self.health_fusion_ready
+                elif self.fused:
                     health.imu_ready = self.fused.imu_ready
                     health.estimator_ready = self.fused.estimator_ready
                     health.navigation_ready = self.fused.navigation_ready
@@ -226,7 +244,31 @@ class PipelineTest(unittest.TestCase):
         self.assertFalse(self.fused.navigation_ready)
         self.assertIn('Invalid mocap', self.fused.readiness_reason)
 
+    def test_yaw_innovation_between_old_and_new_limits(self):
+        self.drive(1.6)
+        self.assertTrue(self.fused and self.fused.navigation_ready)
+        yaw_variance = .001 if self.odometry else .02 ** 2
+        for target_nis, accepted in ((11.6, True), (16., False)):
+            with self.subTest(target_nis=target_nis):
+                last_sequence = self.update.update_sequence
+                pose = self.last_pose
+                pose.header.stamp = self.node.get_clock().now().to_msg()
+                current = self.fused.orientation
+                yaw = 2 * math.atan2(current.z, current.w) + math.sqrt(
+                    target_nis * (yaw_variance + self.fused.heading_variance))
+                coordinates = pose.pose.pose if self.odometry else pose.pose
+                coordinates.orientation.w, coordinates.orientation.z = math.cos(yaw / 2), math.sin(yaw / 2)
+                self.mocap.publish(pose)
+                self.drive(.08, mocap='off')
+                self.assertGreater(self.update.update_sequence, last_sequence)
+                self.assertEqual((self.update.nis_limit[0], self.update.nis_limit[3], self.update.nis_limit[2]), (16., 12.5, 12.5))
+                self.assertGreater(self.update.nis[2], 10.82757)
+                self.assertEqual(self.update.nis[2] <= 12.5, accepted)
+                self.assertEqual(bool(self.update.accepted_groups & 16), accepted)
+                self.assertEqual(self.fused.navigation_ready, accepted)
+
     def test_stationary_mpc_override_revokes_and_requires_new_edge(self):
+        self.start_output()
         self.drive(1.6)
         self.assertTrue(self.fused and self.fused.navigation_ready)
         self.armed = True
@@ -235,6 +277,15 @@ class PipelineTest(unittest.TestCase):
         self.drive(.2)
         self.assertTrue(self.output.override_active, self.output.reason)
         self.assertGreater(self.bytes_written, 0)
+        fault_count = self.output.fault_count
+        bytes_written = self.bytes_written
+        self.health_fusion_ready = False
+        self.drive(.15)
+        self.assertTrue(self.fused.navigation_ready)
+        self.assertTrue(self.output.override_active, self.output.reason)
+        self.assertEqual(self.output.fault_count, fault_count)
+        self.assertGreater(self.bytes_written, bytes_written)
+        self.health_fusion_ready = True
         last_stamp = self.fused.navigation_sample_stamp
         self.drive(.45, mocap='repeat')
         self.assertEqual(self.fused.navigation_sample_stamp, last_stamp)
@@ -251,6 +302,77 @@ class PipelineTest(unittest.TestCase):
         self.drive(.15, mocap='bad')
         self.assertFalse(self.fused.navigation_ready)
         self.assertFalse(self.output.override_active)
+
+    def test_output_fusion_and_command_checks_are_independent(self):
+        fused_pub = self.node.create_publisher(FusedState, 'output_fused', 1)
+        command_pub = self.node.create_publisher(ControlCommand, 'output_command', 1)
+        fused_enabled = command_enabled = True
+        fused_ready = True
+        reset_offset = 0
+
+        def forward_state(state):
+            if fused_enabled:
+                state.reset_counter += reset_offset
+                state.navigation_ready = state.navigation_ready and fused_ready
+                fused_pub.publish(state)
+
+        def forward_command(command):
+            if command_enabled:
+                command_pub.publish(command)
+
+        self.node.create_subscription(FusedState, 'fused_state', forward_state, 1)
+        self.node.create_subscription(ControlCommand, 'control_command', forward_command, 1)
+        self.start_output(('fused_state:=output_fused', 'control_command:=output_command'))
+        self.health_fusion_ready = True
+        self.drive(1.6)
+        self.armed = True
+
+        def engage():
+            self.auto = False
+            self.drive(1.2)
+            self.auto = True
+            self.drive(.15)
+            self.assertTrue(self.output.override_active, self.output.reason)
+
+        engage()
+        fused_ready = False
+        command_enabled = False
+        self.drive(.015)
+        self.assertTrue(self.fused.navigation_ready)
+        self.assertFalse(self.output.override_active)
+        self.assertIn('mocap not ready', self.output.last_fault)
+        fused_ready = True
+        command_enabled = True
+
+        engage()
+        fused_enabled = False
+        self.drive(.08)
+        self.assertTrue(self.fused.navigation_ready)
+        self.assertFalse(self.output.override_active)
+        self.assertIn('mocap not ready', self.output.last_fault)
+        fused_enabled = True
+
+        engage()
+        reset_offset = 1
+        self.drive(.08)
+        self.assertTrue(self.fused.navigation_ready)
+        self.assertFalse(self.output.override_active)
+        self.assertIn('mocap not ready', self.output.last_fault)
+
+        engage()
+        command_enabled = False
+        self.drive(.08)
+        self.assertTrue(self.fused.navigation_ready)
+        self.assertFalse(self.output.override_active)
+        self.assertIn('command invalid/expired', self.output.last_fault)
+        command_enabled = True
+
+        engage()
+        self.fc_imu_ready = False
+        self.drive(.08)
+        self.assertTrue(self.fused.navigation_ready)
+        self.assertFalse(self.output.override_active)
+        self.assertIn('IMU not ready', self.output.last_fault)
 
 
 class OdometryPipelineTest(PipelineTest):

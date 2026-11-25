@@ -217,8 +217,12 @@ def assemble(context, forced_shadow=False, sensor_only=False, msp_only=False):
     mavlink = dict(profile.get('mavlink', {}))
     mavlink['state_source'] = state_source if fc_fused or mocap else 'ros_ekf'
     fusion = dict(profile['fusion'])
-    if mocap and arg('mocap_topic'):
-        fusion['mocap_topic'] = arg('mocap_topic')
+    if mocap:
+        # All three nodes read the mocap window from state.mocap_observation_delay.
+        # A ROS parameter override here would mask that value only for fusion.
+        fusion.pop('observation_delay', None)
+        if arg('mocap_topic'):
+            fusion['mocap_topic'] = arg('mocap_topic')
     navigation = dict(profile.get('navigation', {}))
     evidence = dict(profile.get('evidence', {}))
     if arg('bench_fixed_gps'):
