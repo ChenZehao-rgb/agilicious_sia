@@ -285,8 +285,16 @@ def assemble(context, forced_shadow=False, sensor_only=False, msp_only=False):
             # Fit the existing minimum sample count at the requested IMU rate, with room for jitter.
             fusion['imu_initialization_duration'] = max(
                 fusion.get('imu_initialization_duration', 3.0), 1.2 * fusion.get('imu_initialization_samples', 1000) / imu_hz)
-        processes.append(node('fc_state_adapter_node' if fc_fused else 'state_fusion_node',
-                              common if fc_fused else {**fusion, **common}))
+        if fc_fused:
+            adapter_parameters = dict(common)
+            if mode == 'sitl':
+                delay_ms = state.get('sitl_xy_velocity_delay_ms', 0)
+                if type(delay_ms) is not int or delay_ms < 0:
+                    raise ValueError('state.sitl_xy_velocity_delay_ms must be a nonnegative integer')
+                adapter_parameters['sitl_xy_velocity_delay_ms'] = delay_ms
+            processes.append(node('fc_state_adapter_node', adapter_parameters))
+        else:
+            processes.append(node('state_fusion_node', {**fusion, **common}))
         if not diagnostic:
             processes.append(node('control_node', {**common, 'shadow_only': shadow, 'trajectory': trajectory}))
             processes.append(node('command_output_node', {

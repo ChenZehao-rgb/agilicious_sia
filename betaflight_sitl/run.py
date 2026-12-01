@@ -38,7 +38,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Dict, Optional
+from typing import BinaryIO, Dict, Optional
 
 from prepare_assets import (
     COMPANION_IMU_TOPIC,
@@ -291,6 +291,52 @@ def run_cli_command(connection: socket.socket, command: str) -> str:
     """执行一条 CLI 命令并返回其完整回显。"""
     connection.sendall(command.encode("ascii") + b"\n")
     return read_cli_response(connection, command)
+
+
+def request_msp(connection: socket.socket, replies: BinaryIO, command: int) -> bytes:
+    """Send a parameterless MSP v1 request to the local SITL UART."""
+    connection.sendall(b"$M<" + bytes((0, command, command)))
+    header = replies.read(5)
+    if len(header) != 5 or header[:3] != b"$M>" or header[4] != command:
+        raise RuntimeError(f"Invalid SITL MSP reply for command {command}: {header!r}")
+    body = replies.read(header[3] + 1)
+    checksum = header[3] ^ command
+    for byte in body:
+        checksum ^= byte
+    if len(body) != header[3] + 1 or checksum != 0:
+        raise RuntimeError(f"Incomplete or corrupt SITL MSP reply for command {command}")
+    return body[:-1]
+
+
+def wait_for_sitl_acc_z(
+    connection: socket.socket, replies: BinaryIO, above_half_g: bool, stage: str
+) -> int:
+    # SITL reports 256 counts per g. Betaflight zeros the acceleration during
+    # calibration, so crossing half a g lets us observe both entry and recovery.
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        imu = request_msp(connection, replies, 102)  # MSP_RAW_IMU
+        if len(imu) != 18:
+            raise RuntimeError(f"Unexpected SITL MSP_RAW_IMU length: {len(imu)}")
+        acc_z = struct.unpack_from("<h", imu, 4)[0]
+        if (acc_z > 128) == above_half_g:
+            return acc_z
+        time.sleep(0.05)
+    raise RuntimeError(f"SITL accelerometer calibration timed out: {stage}")
+
+
+def calibrate_sitl_accelerometer(connection: socket.socket) -> None:
+    """Calibrate the level, disarmed Gazebo vehicle after its IMU feed starts."""
+    connection.settimeout(1.0)
+    try:
+        with connection.makefile("rb") as replies:
+            before = wait_for_sitl_acc_z(connection, replies, True, "waiting for Gazebo IMU samples")
+            request_msp(connection, replies, 205)  # MSP_ACC_CALIBRATION
+            wait_for_sitl_acc_z(connection, replies, False, "waiting for calibration to start")
+            after = wait_for_sitl_acc_z(connection, replies, True, "waiting for calibration to finish")
+    except OSError as exc:
+        raise RuntimeError(f"SITL accelerometer calibration MSP communication failed: {exc}") from exc
+    log(f"Betaflight SITL accelerometer calibrated (Z before/after recovery: {before}/{after} ADC counts)")
 
 
 def integral_setting(value: float, description: str) -> int:
@@ -600,6 +646,10 @@ def prepare_runtime_betaflight(
             run_cli_command(connection, "set yaw_motors_reversed = OFF")
             run_cli_command(connection, "set trust_mag = ON")
             run_cli_command(connection, "set mag_declination = 20")
+            run_cli_command(connection, "set altitude_source = GPS_ONLY")
+            run_cli_command(connection, "set altitude_prefer_baro = 0")
+            # Discard captured trims before calibrating with the live Gazebo IMU.
+            run_cli_command(connection, "set acc_calibration = 0,0,0,0")
             if arm_bridge_config is not None:
                 # 先写入，再立即回读校验：两者用的是同一份期望值。
                 apply_bridge_settings(connection, arm_bridge_config)
@@ -949,10 +999,10 @@ def main() -> int:
         # Betaflight.  Do not start the pre-arm timer merely because Gazebo
         # odometry is already present: UDP packets sent before SITL binds its
         # receiver are lost, and the SITL startup can briefly stall Gazebo.
-        # 因此这里以 “TCP 5761 可连接” 作为 SITL 就绪的判据，而不是看 Gazebo。
+        # Wait for the actual SITL IMU before letting the adapter or ROS receiver start.
         log("waiting for Betaflight SITL TCP 5761")
-        with wait_for_tcp(5761, betaloop_process, timeout=45.0):
-            pass  # 只探测就绪状态，连接随即关闭。
+        with wait_for_tcp(5761, betaloop_process, timeout=45.0) as connection:
+            calibrate_sitl_accelerometer(connection)
         log("Betaflight SITL is ready")
         log("starting ROS 2 Gazebo sensors" if args.ros2 else "starting Agilicious UDP adapter")
         controller_process = subprocess.Popen(

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 
+#include "rcl_interfaces/msg/parameter_descriptor.hpp"
 #include "agi_ros2/fc_state_evidence.h"
 #include "agi_ros2/node_common.h"
 #include "agilib/bridge/betaflight/betaflight_msp_bridge.hpp"
@@ -13,6 +14,13 @@ using agi::hardware::monotonicSeconds;
 using agi::hardware::SafetyGate;
 FcStateAdapterNode::FcStateAdapterNode() : Node("fc_state_adapter"), _clock_id(readClockId()) {
 	if (get_parameter("use_sim_time").as_bool()) throw std::invalid_argument("FC adapter requires host time");
+	if (declare_parameter<std::string>("mode", "hardware") == "sitl") {
+		rcl_interfaces::msg::ParameterDescriptor descriptor;
+		descriptor.read_only = true;
+		const auto delay_ms = declare_parameter<int64_t>("sitl_xy_velocity_delay_ms", 0, descriptor);
+		if (delay_ms < 0) throw std::invalid_argument("sitl_xy_velocity_delay_ms must be nonnegative");
+		_horizontal_velocity_delay_ms = static_cast<uint64_t>(delay_ms);
+	}
 	_fused_pub = create_publisher<msg::FusedState>("fused_state", 1);
 	_odom_pub = create_publisher<nav_msgs::msg::Odometry>("state", 1);
 	_state_sub = create_subscription<msg::FcEstimatedState>("sensors/fc/estimated_state", 1,
@@ -23,6 +31,7 @@ FcStateAdapterNode::FcStateAdapterNode() : Node("fc_state_adapter"), _clock_id(r
 }
 void FcStateAdapterNode::invalidate(const std::string& reason) {
 	// Failure event preserves the original state epoch. It cannot refresh a state lease.
+	_horizontal_velocity_history.clear();
 	if (_output.fc_state_valid) ++_generation;
 	_output.fc_state_valid = false;
 	_output.estimator_ready = _output.navigation_ready = false;
@@ -138,6 +147,7 @@ void FcStateAdapterNode::onState(msg::FcEstimatedState::ConstSharedPtr s) {
 	out.accuracy_ok = out.navigation_accuracy_ok = !failure;
 	out.readiness_reason = failure ? failure : "FC fused state ready; acceleration/attitude covariance unavailable";
 	if (!out.fc_state_valid && _output.fc_state_valid) out.reset_counter = ++_generation;
+	if (_horizontal_velocity_delay_ms > 0) delayHorizontalVelocity(out);
 	_output = out;
 	_fused_pub->publish(out);
 	if (!out.fc_state_valid) return;
@@ -158,6 +168,28 @@ void FcStateAdapterNode::onState(msg::FcEstimatedState::ConstSharedPtr s) {
 	for (int i = 0; i < 3; ++i) odom.pose.covariance[i * 7] = out.position_variance[i];
 	_odom_pub->publish(odom);
 }
+
+void FcStateAdapterNode::delayHorizontalVelocity(msg::FusedState& state) {
+	constexpr uint64_t kUsecPerMs = 1000;
+	if (!state.fc_state_valid) {
+		_horizontal_velocity_history.clear();
+		return;
+	}
+	auto& history = _horizontal_velocity_history;
+	history.push_back({state.fc_time_usec, state.velocity.x, state.velocity.y});
+	const uint64_t available_usec = state.fc_time_usec - history.front().time_usec;
+	if (available_usec / kUsecPerMs < _horizontal_velocity_delay_ms) return;
+
+	// Delay only ENU velocity values. Pose and freshness still use the current FC sample.
+	const uint64_t target = state.fc_time_usec - _horizontal_velocity_delay_ms * kUsecPerMs;
+	while (history.size() > 2 && history[1].time_usec <= target) history.pop_front();
+	const auto& before = history[0];
+	const auto& after = history[1];
+	const double fraction = static_cast<double>(target - before.time_usec) / (after.time_usec - before.time_usec);
+	state.velocity.x = before.east + fraction * (after.east - before.east);
+	state.velocity.y = before.north + fraction * (after.north - before.north);
+}
+
 void FcStateAdapterNode::watchdog() {
 	const double t = monotonicSeconds(), offset = now().seconds() - t;
 	if (std::isfinite(_ros_offset) && std::abs(offset - _ros_offset) > .05) {

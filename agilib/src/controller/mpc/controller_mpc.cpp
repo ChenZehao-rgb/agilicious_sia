@@ -20,17 +20,17 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 	if (!state.valid() || reference.empty() || std::abs(state.qx.norm() - 1.0) > 0.01) return false;
 
 	std::lock_guard<std::mutex> guard(_acados_mutex);
-	_timing_update.tic();
-	Matrix<Wrapper::NX, Wrapper::N + 1> reference_states;
-	Matrix<Wrapper::NU, Wrapper::N> reference_inputs;
+	_timing_update.tic(); //  开始计这次控制器更新所用的时间
+	Matrix<Wrapper::NX, Wrapper::N + 1> reference_states; //创建 10×21 的目标状态矩阵
+	Matrix<Wrapper::NU, Wrapper::N> reference_inputs; //创建 4×20 的目标输入矩阵
 	for (int i = 0; i <= Wrapper::N; ++i) {
 		const Setpoint& setpoint = reference[std::min<std::size_t>(i, reference.size() - 1)];
 		if (!setpoint.state.valid() || std::abs(setpoint.state.qx.norm() - 1.0) > 0.01 || !setpoint.input.valid()) {
 			_timing_update.toc();
 			return false;
 		}
-		reference_states.col(i) = setpoint.state.x.head<Wrapper::NX>();
-		reference_states.col(i).segment<4>(Wrapper::STATEATT).normalize();
+		reference_states.col(i) = setpoint.state.x.head<Wrapper::NX>(); //取第i个参考点的状态向量的前10个元素(即位置、姿态四元数、速度)作为参考状态
+		reference_states.col(i).segment<4>(Wrapper::STATEATT).normalize(); //取第i列的下标为3到6的元素(即姿态四元数)进行归一化处理
 		if (i == Wrapper::N) continue;
 		if (setpoint.input.isRatesThrust()) {
 			reference_inputs(0, i) = setpoint.input.collective_thrust;
@@ -47,9 +47,9 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 		}
 	}
 
-	_wrapper.setReferences(reference_states.leftCols<Wrapper::N>(), reference_inputs);
+	_wrapper.setReferences(reference_states.leftCols<Wrapper::N>(), reference_inputs); //将状态和输入参考值传给wrapper中的reference，13维
 	_wrapper.setReferenceN(reference_states.col(Wrapper::N));
-	Vector<Wrapper::NX> initial_state = state.x.head<Wrapper::NX>();
+	Vector<Wrapper::NX> initial_state = state.x.head<Wrapper::NX>(); //从实际状态中取出前10个元素作为初始状态
 	initial_state.segment<4>(Wrapper::STATEATT).normalize();
 	if (_reset_pending) {
 		// A failed iterate must not poison subsequent warmup. Recovery still has
@@ -59,7 +59,7 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 		_reset_pending = false;
 	}
 	_timing_solver.tic();
-	const int status = _wrapper.update(initial_state);
+	const int status = _wrapper.update(initial_state); //将初始状态传给wrapper，进行MPC求解，返回求解状态
 	_timing_solver.toc();
 	if (status != acados::ACADOS_SUCCESS || !_wrapper.getStates().allFinite() || !_wrapper.getInputs().allFinite()) {
 		_reset_pending = true;
@@ -91,7 +91,7 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 			return false;
 		}
 		setpoint.state.qx.normalize();
-		setpoint.input = Command(setpoint.state.t, std::clamp(input(0), minimum, maximum), _quad.clampBodyrates(input.tail<3>()));
+		setpoint.input = Command(setpoint.state.t, std::clamp(input(0), minimum, maximum), _quad.clampBodyrates(input.tail<3>())); //从wrapper中取出第i个预测状态和输入，构造setpoint
 		// No single-rotor command is fabricated: the flight controller owns allocation.
 		setpoint.state.w = setpoint.input.omega;
 		setpoint.state.a = setpoint.state.R().col(2) * setpoint.input.collective_thrust + GVEC;

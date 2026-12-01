@@ -11,6 +11,8 @@ world_origin:
 state:
   # Real Betaflight SITL estimator over its TCP UART; ROS performs no state estimation.
   source: fc_fused
+  # Delay the ENU horizontal velocity only, in whole milliseconds. 0 disables it.
+  sitl_xy_velocity_delay_ms: 200
 mavlink:
   device: 'tcp://127.0.0.1:5762'
   odometry_rate_hz: 100

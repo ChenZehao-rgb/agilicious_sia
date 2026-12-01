@@ -248,10 +248,10 @@ make -C /home/sia/betaflight TARGET=SITL \
 Betaflight EEPROM。每次运行都会在 `build/betaflight_sitl/runtime` 中：
 
 1. 复制 SITL ELF 和 `eeprom.bin`；
-2. 只在副本中写入 `ARM = AUX1 1700–2100`、AETR 映射、ACTUAL 速率曲线、
-   死区、油门曲线和 PID —— 这些值全部来自 `betaflight_udp.yaml`，改配置文件即可，
-   不需要手工编辑 EEPROM；
-3. 写完之后再读回校验，任何一项不符或 CLI 响应不可解析都会拒绝解锁；
+2. 在副本中设置 `ARM = AUX1 1700–2100`、`altitude_source = GPS_ONLY` 和
+   `altitude_prefer_baro = 0`，并按桥接配置写入 AETR 映射、ACTUAL 速率曲线、
+   死区、油门曲线和 PID；
+3. 回读校验桥接参数，任何一项不符或 CLI 响应不可解析都会拒绝解锁；
 4. 生成 Aeroloop 模型覆盖层（电机顺序、桨叶气动、真值里程计）；
 5. 把物理步长设为 0.5 ms，并把喂给 Betaflight 的 FDM 速率**独立**固定在 500 Hz；
 6. 加载项目内的兼容插件，按 Betaflight 2026.6 的 144 字节格式收发 FDM 包，
@@ -273,6 +273,10 @@ FDM 的收发都按 `fdmPublishFrequency` 的节拍进行，与物理步长解�
 
 预启动进程保存 EEPROM 副本后会完全退出，正式飞行使用新进程，因此 CLI 设置的
 arming-disable flag 和 TCP 5761 单客户端连接都不会带入飞行。
+
+启动器在 CLI 配置阶段清除仿真 EEPROM 副本中继承的加速度计偏置。Gazebo 给正式
+SITL 进程送入 IMU 样本后，启动器通过 TCP 5761 发送 `MSP_ACC_CALIBRATION`，待
+飞控完成水平静置校准，再发布 `Betaflight SITL is ready`。
 
 ## 输出判定
 

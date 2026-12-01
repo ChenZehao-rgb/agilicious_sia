@@ -2,7 +2,10 @@
 """SITL FC launch wiring; builds actions without starting devices."""
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'test'))
 import test_runtime_config as existing
@@ -20,8 +23,26 @@ class SitlFcLaunchTests(unittest.TestCase):
                                      'control_node', 'command_output_node'})
         self.assertTrue(all(not params['use_sim_time'] for params in nodes.values()))
         self.assertEqual(nodes['mavlink_sensor_node']['device'], 'tcp://127.0.0.1:5762')
+        self.assertEqual(nodes['fc_state_adapter_node']['sitl_xy_velocity_delay_ms'], 200)
         self.assertEqual(nodes['control_node']['navigation_source'], 'fc_fused')
         self.assertEqual(nodes['command_output_node']['mode'], 'sitl')
+
+    def test_profile_selects_horizontal_velocity_delay(self):
+        _, profile = runtime.load_profile('sitl')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'simulation.yaml'
+            for delay_ms in (0, 125, -1):
+                with self.subTest(delay_ms=delay_ms):
+                    profile['state']['sitl_xy_velocity_delay_ms'] = delay_ms
+                    path.write_text(yaml.safe_dump(profile))
+                    args = dict(mode='sitl', state_source='', runtime_config=str(path))
+                    if delay_ms < 0:
+                        with self.assertRaisesRegex(ValueError, 'sitl_xy_velocity_delay_ms'):
+                            existing.RuntimeProfiles().actions(**args)
+                    else:
+                        nodes = existing.RuntimeProfiles().actions(**args)
+                        self.assertEqual(nodes['fc_state_adapter_node']['sitl_xy_velocity_delay_ms'], delay_ms)
+                        self.assertNotIn('sitl_xy_velocity_delay_ms', nodes['control_node'])
 
     def test_legacy_sensor_chain_remains_available(self):
         nodes = existing.RuntimeProfiles().actions(mode='sitl', state_source='ros_ekf')
