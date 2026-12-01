@@ -242,6 +242,7 @@ class MapUI(Node):
                                                      QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                                                                 durability=DurabilityPolicy.VOLATILE))
         runtime_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
+        self.land_publisher = self.create_publisher(Empty, 'land', runtime_qos)
         self.runtime_publishers = {}
         self.runtime_stop_publishers = {}
         for mode in ('hardware', 'simulation'):
@@ -357,6 +358,17 @@ class MapUI(Node):
             result['message'] = '已确认应用，回读未完成；请读取当前值核实'
         return result
 
+    def set_takeoff(self, payload):
+        if set(payload) != {'enabled', 'height_m'} or not isinstance(payload['enabled'], bool) or \
+                not finite(payload['height_m']) or payload['height_m'] <= 0:
+            raise ValueError('起飞设置需要布尔值 enabled 和有限正数 height_m')
+        parameters = [Parameter('takeoff_enabled', value=payload['enabled']).to_parameter_msg(),
+                      Parameter('takeoff_height_m', value=float(payload['height_m'])).to_parameter_msg()]
+        response = self.tuning_call(self.tuning_set_client, SetParametersAtomically.Request(parameters=parameters))
+        if not response.result.successful:
+            return {'status': 'rejected', 'message': '未应用：' + response.result.reason}
+        return {'status': 'applied', 'message': '起飞设置已应用'}
+
     def start_runtime(self, payload):
         return self.runtime_request(payload, 'start')
 
@@ -390,6 +402,13 @@ class MapUI(Node):
         with self.lock:
             self.pause_publisher.publish(Empty())
         return {'status': 'sent', 'message': '暂停请求已发送，等待控制端处理'}
+
+    def land(self, payload):
+        if payload:
+            raise ValueError('降落请求只接收空 JSON 对象 {}')
+        with self.lock:
+            self.land_publisher.publish(Empty())
+        return {'status': 'sent', 'message': '降落请求已发送，等待控制端处理'}
 
     def trajectories(self):
         response = self.tuning_call(self.trajectory_client, ExecuteTrajectory.Request())
@@ -508,7 +527,9 @@ def make_server(node, tiles, host, port, maps=None):
         def do_POST(self):
             map_actions = ('estimate', 'download', 'resume', 'cancel', 'select')
             action = self.path.removeprefix('/api/maps/') if self.path.startswith('/api/maps/') else None
-            if self.path not in ('/api/tuning', '/api/goal', '/api/route', '/api/trajectory', '/api/pause', '/api/runtime/start', '/api/runtime/stop', '/api/runtime/shutdown') and (not maps or action not in map_actions):
+            settings = ('/api/tuning', '/api/takeoff')
+            goals = ('/api/goal', '/api/route', '/api/trajectory', '/api/pause', '/api/land')
+            if self.path not in settings + goals + ('/api/runtime/start', '/api/runtime/stop', '/api/runtime/shutdown') and (not maps or action not in map_actions):
                 return self.respond(404, {'error': 'not found'})
             # JSON and same-origin only: an unrelated website cannot issue flight goals.
             origin = self.headers.get('Origin')
@@ -522,11 +543,15 @@ def make_server(node, tiles, host, port, maps=None):
                     raise ValueError('invalid request length')
                 self.connection.settimeout(3)
                 data = json.loads(self.rfile.read(size),
-                                  object_pairs_hook=unique_json if self.path == '/api/tuning' else dict)
+                                  object_pairs_hook=unique_json if self.path in settings else dict)
                 if not isinstance(data, dict):
                     raise ValueError('JSON object required')
                 if self.path == '/api/tuning':
                     result = node.set_tuning(data)
+                elif self.path == '/api/takeoff':
+                    result = node.set_takeoff(data)
+                elif self.path == '/api/land':
+                    result = node.land(data)
                 elif self.path == '/api/trajectory':
                     result = node.submit_trajectory(data)
                 elif self.path == '/api/route':
@@ -551,7 +576,7 @@ def make_server(node, tiles, host, port, maps=None):
                     maps.cancel.set()
                     result = maps.status()
             except TimeoutError as error:
-                if self.path == '/api/tuning':
+                if self.path in settings:
                     return self.respond(503, {'status': 'unconfirmed', 'message': str(error)})
                 if self.path in ('/api/runtime/start', '/api/runtime/stop', '/api/runtime/shutdown'):
                     label = {'start': '启动', 'stop': '结束任务', 'shutdown': '关机'}[self.path.rsplit('/', 1)[1]]
@@ -560,17 +585,19 @@ def make_server(node, tiles, host, port, maps=None):
                     return self.respond(503, {'error': '轨迹请求结果未确认；不自动重试'})
                 if self.path == '/api/pause':
                     return self.respond(503, {'error': '暂停结果未确认；不自动重试'})
+                if self.path == '/api/land':
+                    return self.respond(503, {'error': '降落结果未确认；不自动重试'})
                 return self.respond(400, {'error': str(error)})
             except (ValueError, UnicodeError) as error:
                 return self.respond(400, {'error': str(error)})
             except Exception:
-                if self.path == '/api/tuning':
+                if self.path in settings:
                     return self.respond(503, {'status': 'unconfirmed', 'message': '结果未确认；不自动重试，请读取当前值核实'})
                 if self.path in ('/api/runtime/start', '/api/runtime/stop', '/api/runtime/shutdown'):
                     label = {'start': '启动', 'stop': '结束任务', 'shutdown': '关机'}[self.path.rsplit('/', 1)[1]]
                     return self.respond(503, {'error': label + '结果未确认；不自动重试'})
-                return self.respond(503, {'error': '发布结果未确认；不自动重试' if self.path in ('/api/goal', '/api/route', '/api/trajectory', '/api/pause') else '地图操作失败'})
-            return self.respond(200 if self.path == '/api/tuning' else 202, result)
+                return self.respond(503, {'error': '发布结果未确认；不自动重试' if self.path in goals else '地图操作失败'})
+            return self.respond(200 if self.path in settings else 202, result)
 
     return ThreadingHTTPServer((host, port), Handler)
 

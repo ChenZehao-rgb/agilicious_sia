@@ -216,6 +216,55 @@ class DDSTests(unittest.TestCase):
         finally:
             server.shutdown(); server.server_close(); thread.join()
 
+    def test_takeoff_http_validates_settings_and_land_publishes_once(self):
+        from rcl_interfaces.srv import SetParametersAtomically
+        received = []
+        self.source.create_subscription(Empty, 'land', received.append, 1)
+        server = map_ui.make_server(self.ui, map_ui.MBTiles(None), '127.0.0.1', 0)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        base = f'http://127.0.0.1:{server.server_port}'
+
+        def post(path, body, origin=None):
+            headers = {'Content-Type': 'application/json'}
+            if origin:
+                headers['Origin'] = origin
+            return urllib.request.urlopen(urllib.request.Request(base + path, body.encode(), headers))
+
+        try:
+            self.run_for(.25)
+            with patch.object(self.ui, 'tuning_call') as remote:
+                for body in ('{"enabled":1,"height_m":1}', '{"enabled":true,"height_m":true}',
+                             '{"enabled":true,"height_m":NaN}', '{"enabled":true,"height_m":0}',
+                             '{"enabled":true,"height_m":2,"height_m":1}'):
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        post('/api/takeoff', body)
+                    self.assertEqual(error.exception.code, 400)
+                remote.assert_not_called()
+                remote.return_value = SetParametersAtomically.Response()
+                remote.return_value.result.successful = True
+                with post('/api/takeoff', '{"enabled":true,"height_m":2}') as response:
+                    self.assertEqual(json.load(response)['status'], 'applied')
+                request = remote.call_args.args[1]
+                self.assertEqual({item.name: Parameter.from_parameter_msg(item).value for item in request.parameters},
+                                 {'takeoff_enabled': True, 'takeoff_height_m': 2.})
+                remote.assert_called_once()
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                post('/api/land', '{"height_m":1}')
+            self.assertEqual(error.exception.code, 400)
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                post('/api/land', '{}', 'http://unrelated.test')
+            self.assertEqual(error.exception.code, 403)
+            with post('/api/land', '{}') as response:
+                self.assertEqual(response.status, 202)
+                self.assertEqual(json.load(response)['status'], 'sent')
+            self.run_for(.25)
+            self.assertEqual(len(received), 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
     def test_tuning_service_bridge_confirmation_and_readback_failure(self):
         from rcl_interfaces.srv import GetParameters, SetParametersAtomically
         installed = {'go_to_pose_max_vel': 2., 'go_to_pose_max_acc': 1., 'mode': 'sitl',

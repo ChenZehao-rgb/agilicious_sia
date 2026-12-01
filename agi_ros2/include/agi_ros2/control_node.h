@@ -51,10 +51,14 @@ private:
 	std::future<std::shared_ptr<agi::SampledTrajectory>> _trajectory_load;
 	bool _pending_trajectory = false;
 	std::string _trajectory_filename;
+	void onAuthority(msg::Authority::ConstSharedPtr message);
 	void onState(msg::FusedState::ConstSharedPtr message);
 	void onOutputStatus(msg::OutputStatus::ConstSharedPtr message);
 	void onGoToPosition(geometry_msgs::msg::PointStamped::ConstSharedPtr message);
 	void onPauseHover(std_msgs::msg::Empty::ConstSharedPtr message);
+	void onLand(std_msgs::msg::Empty::ConstSharedPtr message);
+	void clearArmOrigin();
+	agi::Vector<3> armRelativeTarget(double height) const;
 	void onGeographicGoal(msg::GeographicGoal::ConstSharedPtr message);
 	void onGeographicRoute(msg::GeographicRoute::ConstSharedPtr message);
 	bool enqueueRoute(const agi::hardware::OnlineRoute& route, const std::string& frame, bool multi = true);
@@ -100,6 +104,8 @@ private:
 	double _health_receive_time;
 	double _output_receive_time;
 	bool _output_fault = false;
+	bool _observed_disarmed = false;
+	double _arm_observed_time = NAN;
 	uint64_t _sequence = 0;
 	msg::FusedState _state;
 	msg::Authority _authority;
@@ -109,9 +115,11 @@ private:
 	rclcpp::Subscription<msg::NavigationOrigin>::SharedPtr _origin_sub;
 	rclcpp::Subscription<msg::GeographicGoal>::SharedPtr _geographic_goal_sub;
 	rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr _pause_sub;
+	rclcpp::Subscription<std_msgs::msg::Empty>::SharedPtr _land_sub;
 	rclcpp::Subscription<msg::GeographicRoute>::SharedPtr _route_sub;
 	std::optional<agi::hardware::OnlineRoute> _pending_route;
 	bool _pending_pause = false;
+	bool _pending_landing = false;
 	uint64_t _pending_pause_sequence = 0;
 	std::optional<agi::Vector<3>> _pending_goal;
 	uint64_t _pending_goal_sequence = 0;

@@ -66,6 +66,26 @@ HTTP 202 仅表示已发布，不表示已接受；超时不重试。控制端�
 隔离仿真验证入口：`tests/test_sitl_go_to_position.py --output <新目录> --state-source fc_fused --map-ui --geographic --multi-route`。
 该入口仅运行仿真，覆盖三点直线/平滑、最终悬停、路线中途暂停及 KILL，保留 CSV、rosbag 和结果文件。
 
+## 一键起飞与降落
+
+在「起飞与降落」勾选一键起飞，填写解锁点上方的高度（米），点击「应用」。遥控器解锁后，
+等界面显示「起飞就绪」，再将遥控器从 AUTO 低位拨到高位。飞机飞到本次解锁点正上方并悬停。
+起飞参考成功接管后，勾选自动取消。启用设置时遥控器须处于 AUTO 低位。
+控制端上线前可以先编辑起飞设置。草稿保存在当前页面，连接正常后点击「应用」才会发送。
+
+一键降落可在 AUTO 稳定悬停时使用。飞机保持当前悬停高度返航，稳定到达解锁点上空后，
+垂直下降到解锁点上方 0.30 m 并悬停，等待遥控器上锁。执行航点或轨迹时，可以先点
+「暂停并悬停」。降落原点来自当前解锁周期的融合位置，也适用于手动起飞。
+相对高度使用融合 ENU 的 Z 轴，实际离地间隙取决于高度估计和地面条件。
+
+构建并 source ROS 和安装环境后，可用空闲的 SITL 端口和新的输出目录验证整条链路。
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 ROS_DOMAIN_ID=94 ROS_LOCALHOST_ONLY=1 GZ_PARTITION=agi_takeoff_land \
+  python3 agi_ros2/tests/test_sitl_go_to_position.py --state-source fc_fused --map-ui --arm-relative \
+  --output /tmp/agi_takeoff_land
+```
+
 ## 运行调参
 
 顶部“调参”打开弹窗，读取当前连接控制端的模式、控制器和实际参数，不采用运行区下拉框作为目标。

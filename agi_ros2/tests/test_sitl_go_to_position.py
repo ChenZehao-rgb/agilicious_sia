@@ -30,6 +30,7 @@ from rclpy.qos import qos_profile_sensor_data, QoSProfile, DurabilityPolicy
 from rcl_interfaces.srv import SetParameters
 from agi_ros2.msg import (NavigationOrigin, FcEstimatedState, FcEstimatorStatus, Authority,
                           ComputationStatus, ControlCommand, FcTelemetry, FusedState, OutputStatus, GoalStatus)
+from geometry_msgs.msg import PointStamped
 from nav_msgs.msg import Odometry
 
 
@@ -73,15 +74,20 @@ def main():
     parser.add_argument('--pause-hover', action='store_true', help='Browser goal/pause clicks in translation and yaw; requires Playwright/Chrome')
     parser.add_argument('--multi-route', action='store_true', help='Validate straight/smooth three-point HTTP routes and cancellation')
     parser.add_argument('--runtime-tuning', action='store_true', help='Apply trajectory/MPC patches during flight through HTTP')
+    parser.add_argument('--arm-relative', action='store_true', help='Take off from idle and return to 0.30 m via the UI HTTP API')
     args = parser.parse_args()
+    if args.arm_relative and not (args.map_ui and args.state_source == 'fc_fused'):
+        parser.error('--arm-relative requires --map-ui --state-source fc_fused')
+    if args.arm_relative and (args.geographic or args.yaw_chain or args.multi_route or args.pause_hover or args.runtime_tuning):
+        parser.error('--arm-relative runs a separate flight scenario')
     if args.multi_route and not (args.map_ui and args.geographic and args.state_source == 'fc_fused'):
         parser.error('--multi-route requires --map-ui --geographic --state-source fc_fused')
     if args.runtime_tuning and not (args.map_ui and args.geographic and args.state_source == 'fc_fused'):
         parser.error('--runtime-tuning requires --map-ui --geographic --state-source fc_fused')
     if args.pause_hover and not (args.map_ui and args.geographic):
         parser.error('--pause-hover requires --map-ui --geographic --state-source fc_fused')
-    if args.map_ui and not args.geographic:
-        parser.error('--map-ui requires --geographic')
+    if args.map_ui and not (args.geographic or args.arm_relative):
+        parser.error('--map-ui requires --geographic or --arm-relative')
     with socket.socket() as port_socket:
         port_socket.bind(('127.0.0.1', 0))
         ui_port = port_socket.getsockname()[1]
@@ -138,8 +144,10 @@ def main():
         elif topic == 'goal_status':
             for key in ('request_sequence', 'request_state', 'request_reason', 'active_valid',
                         'active_request_sequence', 'active_phase', 'active_reason', 'pause_active',
-                        'route_preparing', 'active_waypoint_index'):
+                        'route_preparing', 'active_waypoint_index', 'request_source', 'active_maneuver',
+                        'takeoff_enabled', 'takeoff_ready', 'arm_origin_valid'):
                 row[key] = getattr(msg, key)
+            row['arm_origin_enu'] = xyz(msg.arm_origin_enu)
             row['active_enu'] = xyz(msg.active_enu)
             row['active_route_count'] = len(msg.active_route_enu)
         elif topic == 'sensors/fc/telemetry':
@@ -254,6 +262,53 @@ def main():
             return False
         wait_for(check, timeout, 'stable hover')
 
+    def check_arm_relative():
+        height = 2.
+        wait_for(lambda: 'goal_status' in latest and 'authority' in latest and not latest['authority'].armed,
+                 10, 'disarmed controller status')
+        assert http('/api/takeoff', dict(enabled=True, height_m=height))['status'] == 'applied'
+        param('armed', True)
+        wait_for(lambda: latest['goal_status'].takeoff_ready, 90, 'unlock origin and AUTO readiness')
+        origin = xyz(latest['goal_status'].arm_origin_enu)
+        truth_offset[:] = [a-b for a, b in zip(xyz(latest['ground_truth'].pose.pose.position),
+                                               xyz(latest['fused_state'].position))]
+        assert latest['authority'].manual_aetr[2] == 1000, list(latest['authority'].manual_aetr)
+        param('auto_switch', True)
+        wait_for(lambda: active() and latest['goal_status'].active_maneuver == GoalStatus.TAKEOFF, 5, 'takeoff override')
+        takeoff_target = [origin[0], origin[1], origin[2] + height]
+        assert not latest['goal_status'].takeoff_enabled
+        assert xyz(latest['goal_status'].active_enu) == takeoff_target
+        stable_window(takeoff_target, 2., 25., require_active=True)
+        event('takeoff_stable', origin=origin, target=takeoff_target, position=xyz(latest['fused_state'].position),
+              truth=xyz(latest['ground_truth'].pose.pose.position))
+
+        publisher = node.create_publisher(PointStamped, '/go_to_position', 1)
+        wait_for(lambda: publisher.get_subscription_count() >= 1, 4, 'online goal subscription')
+        displaced = [takeoff_target[0] + 1.4, takeoff_target[1], takeoff_target[2]]
+        goal = PointStamped()
+        goal.header.frame_id = 'odom'
+        goal.point.x, goal.point.y, goal.point.z = displaced
+        publisher.publish(goal)
+        wait_for(lambda: latest['goal_status'].request_source == 'go_to_position' and
+                 latest['goal_status'].request_state == GoalStatus.ACCEPTED, 3, 'horizontal displacement accepted')
+        stable_window(displaced, 2., 30., require_active=True)
+
+        assert http('/api/land', {})['status'] == 'sent'
+        wait_for(lambda: latest['goal_status'].active_maneuver == GoalStatus.LANDING, 5, 'landing accepted')
+        landing_target = [origin[0], origin[1], origin[2] + .30]
+        assert [xyz(point) for point in latest['goal_status'].active_route_enu] == [takeoff_target, landing_target]
+        wait_for(lambda: latest['goal_status'].active_waypoint_index == 1, 20, 'return completes before descent')
+        event('overhead_returned', position=xyz(latest['fused_state'].position),
+              reference=xyz(latest['reference'].pose.pose.position))
+        stable_window(landing_target, 2., 25., require_active=True)
+        assert latest['goal_status'].active_phase == GoalStatus.STABLE
+        event('landing_hover', target=landing_target, position=xyz(latest['fused_state'].position),
+              truth=xyz(latest['ground_truth'].pose.pose.position))
+        param('armed', False)
+        wait_for(lambda: not latest['output_status'].override_active and not latest['goal_status'].arm_origin_valid and
+                 not latest['goal_status'].active_valid, 5, 'disarm revokes landing output and clears origin')
+        event('landing_disarm_verified')
+
     try:
         simulator = ['python3', 'betaflight_sitl/run.py', '--no-gazebo', '--no-build', '--runtime-config', str(runtime),
                      '--duration', '900' if args.multi_route else '420']
@@ -283,6 +338,10 @@ def main():
         param('kill', False)
         wait_for(lambda: 'ground_truth' in latest, 60, 'Gazebo started')
         delay(10)
+        if args.arm_relative:
+            check_arm_relative()
+            result['passed'] = True
+            return 0
         if not fc_state:
             wait_for(lambda: 'fused_state' in latest and latest['fused_state'].estimator_ready,
                      30, 'disarmed ROS EKF initialization')

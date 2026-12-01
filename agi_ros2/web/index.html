@@ -63,6 +63,17 @@
       <p id="runtime-request" class="detail" role="status"></p>
       <p class="hint">结束任务会退出本次启动的全部程序，保留监听。实机请先落地并上锁。模式选择不会切换 ROS 域。</p>
     </section>
+    <section><h2>起飞与降落</h2>
+      <label><input id="takeoff-enabled" type="checkbox" disabled> 一键起飞</label>
+      <label for="takeoff-height">解锁点上方高度 / m</label>
+      <div class="altitude-row">
+        <input id="takeoff-height" type="number" step="any" disabled>
+        <button type="button" id="takeoff-apply" disabled>应用</button>
+      </div>
+      <p id="takeoff-state" class="detail" role="status">可先编辑设置，等待控制端上线后应用</p>
+      <button type="button" id="land" title="AUTO 稳定悬停时返航，下降至解锁点上方 0.30 m" disabled>一键降落</button>
+      <p id="maneuver-result" class="detail" role="status"></p>
+    </section>
     <section><div class="eyebrow">WGS84 · MSL</div><h1>地理目标</h1>
       <p class="hint">点击地图选点，或输入经纬高。稳定 AUTO 悬停时可接受新目标。</p>
       <form id="goal-form">

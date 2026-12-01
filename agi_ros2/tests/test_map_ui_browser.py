@@ -375,7 +375,17 @@ try:
         expect(page.locator('#runtime-shutdown-status')).to_contain_text('最后报告 / 未确认')
         assert len(runtime_shutdowns)==2
         page.unroute('**/api/state')
+        expect(page.locator('#takeoff-state')).to_contain_text('等待控制端上线')
+        page.locator('#takeoff-enabled').check()
+        page.locator('#takeoff-height').fill('2.4')
+        expect(page.locator('#takeoff-apply')).to_be_disabled()
+        expect(page.locator('#land')).to_be_disabled()
+        goal.takeoff_height_m=1.
         enabled[0]=True
+        expect(page.locator('#takeoff-apply')).to_be_enabled()
+        expect(page.locator('#takeoff-enabled')).to_be_checked()
+        expect(page.locator('#takeoff-height')).to_have_value('2.4')
+        assert not any(url.endswith('/api/takeoff') for url in requests)
         expect(page.locator("#phase")).to_have_text("稳定悬停")
         assert page.locator('#altitude').input_value()=='102.000'
         expect(page.locator('#position')).to_contain_text('未知 m/s')

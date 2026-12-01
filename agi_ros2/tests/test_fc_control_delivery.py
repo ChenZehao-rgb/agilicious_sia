@@ -56,6 +56,8 @@ class DeliveryHarness(ShadowHarness):
         self.input_states = []
         self.position = (0., 0., 1.)
         self.velocity = (0., 0., 0.)
+        self.fc_armed_snapshot = None
+        self.output_override = False
         for topic, cls in [('control_command', ControlCommand), ('computation_status', ComputationStatus),
                            ('output_status', OutputStatus), ('output_timing', OutputTiming)]:
             self.subscribe(topic, cls)
@@ -78,6 +80,10 @@ class DeliveryHarness(ShadowHarness):
             status.steady_time = now
             status.session_start = 1.
             status.transport_healthy = status.thrust_mapping_ready = True
+            status.override_active = self.output_override
+            computations = self.received['computation_status']
+            if computations:
+                status.control_session_start = computations[-1].control_session_start
             self.publisher('output_status', OutputStatus).publish(status)
         if now < self.next_state or self.stopped:
             return
@@ -109,7 +115,7 @@ class DeliveryHarness(ShadowHarness):
             state.fc_health_sample_steady_time = math.floor(now/.02)*.02-.004
             state.fc_health_receive_steady_time = math.floor(now/.02)*.02
             state.fc_xy_observation_time = state.fc_z_observation_time = now-.05
-            state.fc_flags = 0xc7
+            state.fc_flags = 0xd7 if self.fc_armed_snapshot else 0xc7
             state.position_variance = [.01]*3
             state.velocity_variance = [.01]*3
             self.last_state = state
@@ -158,6 +164,117 @@ class DeliveryTests(unittest.TestCase):
     def setUpClass(cls): rclpy.init()
     @classmethod
     def tearDownClass(cls): rclpy.shutdown()
+
+    def test_unlock_relative_takeoff_and_landing(self):
+        from rcl_interfaces.srv import SetParametersAtomically
+        from rclpy.parameter import Parameter
+
+        h = DeliveryHarness(controller='GEO')
+        self.addCleanup(h.close)
+        h.armed = False
+        h.subscribe('reference', Odometry)
+        h.received['goal_status'] = []
+        h.subs.append(h.node.create_subscription(
+            GoalStatus, 'goal_status', lambda msg: h.received['goal_status'].append(msg),
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)))
+        land = h.publisher('land', Empty)
+        setter = h.node.create_client(SetParametersAtomically, 'flight_control/set_runtime_parameters')
+
+        def wait(predicate, seconds=3):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                h.run(.01)
+                if predicate():
+                    return
+            self.fail(str(h.received['goal_status'][-1]))
+
+        def goal():
+            return h.received['goal_status'][-1]
+
+        def command():
+            return h.received['control_command'][-1]
+
+        def xyz(point):
+            return (point.x, point.y, point.z)
+
+        def configure(height, success=True, enabled=True):
+            settings = [('takeoff_enabled', enabled), ('takeoff_height_m', height)]
+            future = setter.call_async(SetParametersAtomically.Request(parameters=[
+                Parameter(name, value=value).to_parameter_msg() for name, value in settings]))
+            wait(future.done)
+            self.assertEqual(future.result().result.successful, success, future.result().result.reason)
+
+        h.run(.5)
+        self.assertFalse(goal().takeoff_enabled)
+        configure(float('nan'), success=False)
+        configure(60.)
+        # An early AUTO request and a pre-ARM estimator snapshot cannot start
+        # either maneuver or supply the flight origin.
+        h.auto = h.armed = True
+        h.run(.25)
+        self.assertFalse(goal().arm_origin_valid)
+        self.assertFalse(command().permit_override)
+        h.generation += 1
+        h.fc_reset += 1
+        h.invalid = True
+        h.run(.07)
+        h.invalid = False
+        h.fc_armed_snapshot = True
+        origin = h.position = (1.2, -.5, .7)
+        wait(lambda: goal().arm_origin_valid)
+        self.assertEqual(xyz(goal().arm_origin_enu), origin)
+        h.position = (1.7, -.3, .8)
+        h.run(.7)
+        self.assertFalse(command().permit_override)
+        h.auto = False
+        wait(lambda: goal().takeoff_ready)
+        h.auto = True
+        wait(lambda: goal().request_source == 'takeoff' and goal().request_state == GoalStatus.REJECTED)
+        self.assertIn('geofence', goal().request_reason)
+        self.assertTrue(goal().takeoff_enabled)
+        self.assertFalse(command().permit_override)
+
+        h.auto = False
+        h.run(.08)
+        configure(2.)
+        wait(lambda: goal().takeoff_ready)
+        h.auto = True
+        wait(lambda: goal().active_maneuver == GoalStatus.TAKEOFF)
+        self.assertTrue(command().permit_override)
+        self.assertFalse(goal().takeoff_enabled)
+        self.assertEqual(xyz(goal().active_enu), (1.2, -.5, 2.7))
+        h.output_override = True
+        h.run(.06)
+        land.publish(Empty())
+        wait(lambda: goal().request_source == 'land' and goal().request_state == GoalStatus.REJECTED)
+        self.assertIn('moving', goal().request_reason)
+        self.assertEqual(goal().active_maneuver, GoalStatus.TAKEOFF)
+
+        # A subsequent AUTO entry in the same ARM uses normal capture. The
+        # saved unlock point remains available for the return and descent.
+        h.output_override = h.auto = False
+        h.position = (2.0, -.5, 2.0)
+        h.run(.16)
+        h.auto = True
+        wait(lambda: command().permit_override and h.computations()[-1].hover_stable)
+        self.assertEqual(goal().active_maneuver, GoalStatus.NO_MANEUVER)
+        h.output_override = True
+        h.run(.06)
+        first = len(h.received['reference'])
+        land.publish(Empty())
+        wait(lambda: goal().active_maneuver == GoalStatus.LANDING)
+        self.assertEqual([xyz(p) for p in goal().active_route_enu], [(1.2, -.5, 2.), (1.2, -.5, 1.)])
+        h.run(3.)
+        self.assertEqual(goal().active_waypoint_index, 0)
+        self.assertTrue(all(abs(msg.pose.pose.position.z - 2.) < 1e-8 for msg in h.received['reference'][first:]))
+        h.position = (1.2, -.5, 2.)
+        wait(lambda: goal().active_waypoint_index == 1)
+        h.position = (1.2, -.5, 1.)
+        wait(lambda: goal().active_phase == GoalStatus.STABLE, 5.)
+        self.assertLess(math.dist(xyz(h.received['reference'][-1].pose.pose.position), h.position), 1e-8)
+        self.assertTrue(command().permit_override)
+        h.kill = True
+        wait(lambda: not goal().arm_origin_valid and not goal().active_valid and not command().permit_override)
 
     def test_runtime_parameters_geo_without_position(self):
         from rcl_interfaces.srv import GetParameters, SetParametersAtomically

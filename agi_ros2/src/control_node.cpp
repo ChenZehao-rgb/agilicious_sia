@@ -24,8 +24,13 @@ namespace {
 constexpr std::array<const char*, 10> kMpcNames = {
         "Q_pos_x", "Q_pos_y", "Q_pos_z", "Q_att_x", "Q_att_y", "Q_att_z", "Q_vel", "R_collective_thrust", "R_body_rates", "exp_decay"};
 constexpr double kUnknownTime = std::numeric_limits<double>::quiet_NaN();
+constexpr double kLandingHeight = 0.30;
+constexpr uint16_t kFcArmedFlag = 1u << 4;
+using agi::hardware::ArmRelativeManeuver;
 using agi::hardware::monotonicSeconds;
 using agi::hardware::SafetyGate;
+
+bool isTakeoffParameter(const std::string& name) { return name == "takeoff_enabled" || name == "takeoff_height_m"; }
 }  // namespace
 
 ControlNode::ControlNode()
@@ -83,6 +88,7 @@ ControlNode::ControlNode()
 	        shadow_descriptor);
 	_params = profile ? profile->createPilotParams()
 	                  : std::make_unique<agi::PilotParams>(std::filesystem::path(params_dir) / pilot_file, params_dir);
+	_goal_status.takeoff_height_m = _params->takeoff_heigth_;
 	RCLCPP_INFO(get_logger(), "Controller: %s; period=0.010 s; computation budget=0.008 s",
 	            _params->pipeline_cfg_.outer_controller_cfg.type.c_str());
 	_pilot = std::make_unique<agi::hardware::HardwarePilot>(
@@ -117,18 +123,14 @@ ControlNode::ControlNode()
 	                                                       std::bind(&ControlNode::onGeographicRoute, this, std::placeholders::_1));
 	_pause_sub = create_subscription<std_msgs::msg::Empty>("pause_hover", rclcpp::QoS(1).reliable().durability_volatile(),
 	                                                       std::bind(&ControlNode::onPauseHover, this, std::placeholders::_1));
+	_land_sub = create_subscription<std_msgs::msg::Empty>("land", rclcpp::QoS(1).reliable().durability_volatile(),
+	                                                      std::bind(&ControlNode::onLand, this, std::placeholders::_1));
 	_origin_sub = create_subscription<msg::NavigationOrigin>("navigation/origin", rclcpp::QoS(1).transient_local(),
 	                                                         std::bind(&ControlNode::onOrigin, this, std::placeholders::_1));
 	_geographic_goal_sub = create_subscription<msg::GeographicGoal>(
 	        "go_to_geographic_position", 1, std::bind(&ControlNode::onGeographicGoal, this, std::placeholders::_1));
-	_authority_sub = create_subscription<msg::Authority>("authority", 1, [this](msg::Authority::ConstSharedPtr message) {
-		if ((_mavlink_receiver || _fc_event_control) && _authority.session_id != message->session_id) _output_fault = true;
-		if (_output_fault || (_mavlink_receiver && !message->arm_switch) || !message->auto_switch || !message->armed ||
-		    message->kill || !message->rc_link)
-			clearPendingGoal("AUTO authorization unavailable");
-		_authority = *message;
-		_authority_receive_time = monotonicSeconds();
-	});
+	_authority_sub =
+	        create_subscription<msg::Authority>("authority", 1, std::bind(&ControlNode::onAuthority, this, std::placeholders::_1));
 	_health_sub = create_subscription<msg::Health>("health", 1, [this](msg::Health::ConstSharedPtr message) {
 		_health = *message;
 		_health_receive_time = monotonicSeconds();
@@ -176,7 +178,7 @@ void ControlNode::executeTrajectory(const std::shared_ptr<srv::ExecuteTrajectory
 		const auto path = std::filesystem::canonical(directory / name);
 		if (path.parent_path() != directory || !std::filesystem::is_regular_file(path))
 			throw std::invalid_argument("trajectory must belong to open_source");
-		if (_output_fault || _pending_pause || _pending_goal || _pending_route || _trajectory_load.valid())
+		if (_output_fault || _pending_pause || _pending_goal || _pending_route || _pending_landing || _trajectory_load.valid())
 			throw std::invalid_argument("another target/loading/pause or output reset pending");
 		if (!_goal_rejection.empty()) throw std::invalid_argument(_goal_rejection);
 		// Disk I/O, parsing and allocation stay off the control executor. Only a
@@ -222,6 +224,10 @@ void ControlNode::getRuntimeParameters(const std::shared_ptr<rcl_interfaces::srv
 			value = rclcpp::Parameter(name, trajectory.first);
 		else if (name == "go_to_pose_max_acc")
 			value = rclcpp::Parameter(name, trajectory.second);
+		else if (name == "takeoff_enabled")
+			value = rclcpp::Parameter(name, _goal_status.takeoff_enabled);
+		else if (name == "takeoff_height_m")
+			value = rclcpp::Parameter(name, _goal_status.takeoff_height_m);
 		else if (mpc) {
 			const auto found = std::find(kMpcNames.begin(), kMpcNames.end(), name);
 			const auto index = std::distance(kMpcNames.begin(), found);
@@ -247,6 +253,32 @@ void ControlNode::setRuntimeParameters(const std::shared_ptr<rcl_interfaces::srv
 	const double begin = monotonicSeconds();
 	try {
 		if (request->parameters.empty()) throw std::invalid_argument("empty patch");
+		if (std::any_of(request->parameters.begin(), request->parameters.end(),
+		                [](const auto& parameter) { return isTakeoffParameter(parameter.name); })) {
+			using Type = rcl_interfaces::msg::ParameterType;
+			std::optional<bool> enabled;
+			std::optional<double> height;
+			for (const auto& parameter : request->parameters) {
+				if (parameter.name == "takeoff_enabled" && !enabled && parameter.value.type == Type::PARAMETER_BOOL)
+					enabled = parameter.value.bool_value;
+				else if (parameter.name == "takeoff_height_m" && !height && parameter.value.type == Type::PARAMETER_DOUBLE)
+					height = parameter.value.double_value;
+				else
+					throw std::invalid_argument("expected takeoff_enabled (bool) and takeoff_height_m (double)");
+			}
+			if (!enabled || !height || !std::isfinite(*height) || *height <= 0)
+				throw std::invalid_argument("takeoff requires both settings and a finite positive height");
+			if (*enabled && (_shadow_only || _authority.auto_switch))
+				throw std::invalid_argument("takeoff requires an output-enabled controller and physical AUTO low");
+			_goal_status.takeoff_enabled = *enabled;
+			_goal_status.takeoff_height_m = *height;
+			_goal_status.takeoff_ready =
+			        *enabled && _goal_status.arm_origin_valid && _pilot->mode() == agi::hardware::Mode::AutoStandby;
+			publishGoalStatus();
+			response->result.successful = true;
+			response->result.reason = "installed";
+			return;
+		}
 		auto trajectory = _pilot->getTrajectoryParameters();
 		const auto controller = _pilot->getMpcController();
 		const auto candidate = controller ? controller->getParameters() : nullptr;
@@ -309,10 +341,58 @@ void ControlNode::setRuntimeParameters(const std::shared_ptr<rcl_interfaces::srv
 	            1e6 * (monotonicSeconds() - begin), response->result.reason.c_str());
 }
 
+void ControlNode::clearArmOrigin() {
+	_arm_observed_time = kUnknownTime;
+	if (!_goal_status.arm_origin_valid) return;
+	_goal_status.arm_origin_valid = _goal_status.takeoff_ready = false;
+	_goal_status.arm_origin_enu = geometry_msgs::msg::Point();
+	publishGoalStatus();
+}
+
+agi::Vector<3> ControlNode::armRelativeTarget(double height) const {
+	const auto& origin = _goal_status.arm_origin_enu;
+	return {origin.x, origin.y, origin.z + height};
+}
+
+void ControlNode::onAuthority(msg::Authority::ConstSharedPtr message) {
+	const double received = monotonicSeconds();
+	const bool session_changed = _authority.session_id != message->session_id;
+	const bool timed_modes = _mavlink_receiver || _fc_event_control;
+	if (timed_modes && session_changed) _output_fault = true;
+	if (_output_fault || (_mavlink_receiver && !message->arm_switch) || !message->auto_switch || !message->armed || message->kill ||
+	    !message->rc_link)
+		clearPendingGoal("AUTO authorization unavailable");
+	if (session_changed) {
+		clearArmOrigin();
+		_observed_disarmed = false;
+	}
+	const double max_age = SafetyGate::kReceiverEvidenceMaxAge;
+	const bool fresh = timed_modes ? message->clock_id == _clock_id &&
+	                                         SafetyGate::fresh(received, message->rc_request_steady_time, max_age) &&
+	                                         SafetyGate::fresh(received, message->status_request_steady_time, max_age)
+	                               : SafetyGate::fresh(now().seconds(), stampSeconds(message->header.stamp), .100, _timing_checks);
+	if (!fresh || !message->receiver_valid || !message->rc_link || message->kill || message->session_id.empty()) {
+		clearArmOrigin();
+		_observed_disarmed = false;
+	} else if (!message->armed) {
+		clearArmOrigin();
+		_observed_disarmed = true;
+	} else if (_mavlink_receiver && !message->arm_switch) {
+		clearArmOrigin();
+		_observed_disarmed = false;
+	} else if (_observed_disarmed) {
+		_arm_observed_time = received;
+		_observed_disarmed = false;
+	}
+	_authority = *message;
+	_authority_receive_time = received;
+}
+
 void ControlNode::onState(msg::FusedState::ConstSharedPtr message) {
 	const double received = monotonicSeconds();
 	if (message->clock_id != _clock_id) {
 		if (_fc_event_control) {
+			clearArmOrigin();
 			_output_fault = true;
 			_state.fc_state_valid = false;
 			_origin = msg::NavigationOrigin();
@@ -327,11 +407,12 @@ void ControlNode::onState(msg::FusedState::ConstSharedPtr message) {
 		                              received, message->state_source == "fc_fused" && message->fc_state_valid);
 		if (update == FcControlSchedule::Update::Ignore) return;
 	}
-	if ((!_state.clock_id.empty() && message->reset_counter != _state.reset_counter) ||
-	    (!_state.navigation_session.empty() && message->navigation_session != _state.navigation_session) ||
-	    (_navigation_policy == agi::hardware::NavigationPolicy::FcFused &&
-	     (message->navigation_session != _state.navigation_session || message->fc_reset_counter != _state.fc_reset_counter ||
-	      !message->fc_state_valid))) {
+	const bool source_changed = !_state.navigation_session.empty() && message->navigation_session != _state.navigation_session;
+	const bool state_reset = (!_state.clock_id.empty() && message->reset_counter != _state.reset_counter) ||
+	                         (_fc_event_control && message->fc_reset_counter != _state.fc_reset_counter);
+	if (source_changed || (state_reset && _goal_status.arm_origin_valid)) clearArmOrigin();
+	if (state_reset || source_changed ||
+	    (_fc_event_control && (message->navigation_session != _state.navigation_session || !message->fc_state_valid))) {
 		_output_fault = true;
 		clearPendingGoal("FC state/session/reset changed");
 		_origin = msg::NavigationOrigin();
@@ -363,7 +444,7 @@ void ControlNode::onOutputStatus(msg::OutputStatus::ConstSharedPtr message) {
 
 void ControlNode::clearPendingGoal(const char* reason) {
 	const bool preparing = _goal_status.route_preparing;
-	if (_pending_goal || _pending_route || _pending_trajectory || _goal_status.route_preparing) {
+	if (_pending_goal || _pending_route || _pending_trajectory || _pending_landing || _goal_status.route_preparing) {
 		RCLCPP_WARN(get_logger(), "go_to_position rejected: %s", reason);
 		if (_pending_goal_sequence == _goal_status.request_sequence) {
 			_goal_status.request_state = msg::GoalStatus::REJECTED;
@@ -374,6 +455,7 @@ void ControlNode::clearPendingGoal(const char* reason) {
 	_pending_goal.reset();
 	_pending_route.reset();
 	_pending_trajectory = false;
+	_pending_landing = false;
 	_goal_status.route_preparing = false;
 	if (_pending_pause && _pending_pause_sequence == _goal_status.request_sequence) {
 		_goal_status.request_state = msg::GoalStatus::REJECTED;
@@ -387,6 +469,7 @@ void ControlNode::clearPendingGoal(const char* reason) {
 		_goal_status.active_trajectory.clear();
 		_goal_status.active_waypoint_index = 0;
 		_goal_status.pause_active = false;
+		_goal_status.active_maneuver = msg::GoalStatus::NO_MANEUVER;
 		_goal_status.active_phase = msg::GoalStatus::NO_TARGET;
 		_goal_status.active_reason = reason;
 		publishGoalStatus();
@@ -397,7 +480,7 @@ void ControlNode::clearPendingGoal(const char* reason) {
 
 void ControlNode::onPauseHover(std_msgs::msg::Empty::ConstSharedPtr) {
 	// Finish the superseded pending request before publishing the new request.
-	if ((_pending_goal || _pending_route || _pending_trajectory || _goal_status.route_preparing) &&
+	if ((_pending_goal || _pending_route || _pending_trajectory || _pending_landing || _goal_status.route_preparing) &&
 	    _pending_goal_sequence == _goal_status.request_sequence) {
 		_goal_status.request_state = msg::GoalStatus::REJECTED;
 		_goal_status.request_reason = "superseded by pause_hover";
@@ -406,10 +489,37 @@ void ControlNode::onPauseHover(std_msgs::msg::Empty::ConstSharedPtr) {
 	_pending_goal.reset();
 	_pending_route.reset();
 	_pending_trajectory = false;
+	_pending_landing = false;
 	beginGoalRequest("pause_hover", "odom");
 	// Coalesce pending pauses into the latest sequence; no command queue or replay.
 	_pending_pause = true;
 	_pending_pause_sequence = _goal_status.request_sequence;
+	publishGoalStatus();
+}
+
+void ControlNode::onLand(std_msgs::msg::Empty::ConstSharedPtr) {
+	if (_pending_landing) return;
+	beginGoalRequest("land", "odom");
+	std::string rejection;
+	if (_shadow_only || !_output.override_active || _output.control_session_start != _session_start)
+		rejection = "AUTO output not active";
+	else if (!_goal_status.arm_origin_valid)
+		rejection = "unlock position unavailable";
+	else if (_output_fault || _pending_pause || _pending_goal || _pending_route || _pending_trajectory)
+		rejection = "another target/pause or output reset pending";
+	else
+		rejection = _goal_rejection;
+	if (rejection.empty()) {
+		const auto target = armRelativeTarget(kLandingHeight);
+		_goal_status.requested_enu.x = target.x();
+		_goal_status.requested_enu.y = target.y();
+		_goal_status.requested_enu.z = target.z();
+		_pending_landing = true;
+		_pending_goal_sequence = _goal_status.request_sequence;
+	} else {
+		_goal_status.request_state = msg::GoalStatus::REJECTED;
+		_goal_status.request_reason = rejection;
+	}
 	publishGoalStatus();
 }
 
@@ -444,8 +554,21 @@ void ControlNode::publishGoalStatus() {
 void ControlNode::updateGoalStatus(const agi::hardware::ControlDecision& decision, const std::optional<agi::Vector<3>>& goal, bool pause,
                                    bool route, const std::string& trajectory) {
 	bool changed = false;
-	const uint64_t sequence = pause ? _pending_pause_sequence : _pending_goal_sequence;
-	if (goal || pause || route || !trajectory.empty() || decision.route_request_result) {
+	if (decision.maneuver == ArmRelativeManeuver::Takeoff) {
+		beginGoalRequest("takeoff", "odom");
+		if (_goal_status.arm_origin_valid) {
+			const auto target = armRelativeTarget(_goal_status.takeoff_height_m);
+			_goal_status.requested_enu.x = target.x();
+			_goal_status.requested_enu.y = target.y();
+			_goal_status.requested_enu.z = target.z();
+		}
+		_pending_goal_sequence = _goal_status.request_sequence;
+		if (decision.goal_accepted) _goal_status.takeoff_enabled = false;
+	}
+	const bool is_pause = pause && decision.maneuver != ArmRelativeManeuver::Takeoff;
+	const uint64_t sequence = is_pause ? _pending_pause_sequence : _pending_goal_sequence;
+	const bool arm_relative = decision.maneuver != ArmRelativeManeuver::None;
+	if (goal || pause || route || !trajectory.empty() || decision.route_request_result || arm_relative) {
 		if (sequence == _goal_status.request_sequence) {
 			_goal_status.request_state = decision.goal_pending && !pause ? msg::GoalStatus::PENDING
 			                             : decision.goal_accepted        ? msg::GoalStatus::ACCEPTED
@@ -457,6 +580,7 @@ void ControlNode::updateGoalStatus(const agi::hardware::ControlDecision& decisio
 		if (decision.goal_accepted && !(pause && _goal_status.pause_active)) {
 			_goal_status.active_request_sequence = sequence;
 			_goal_status.active_trajectory = trajectory;
+			_goal_status.active_maneuver = static_cast<uint8_t>(decision.maneuver);
 			_goal_status.active_enu.x = decision.active_endpoint.x();
 			_goal_status.active_enu.y = decision.active_endpoint.y();
 			_goal_status.active_enu.z = decision.active_endpoint.z();
@@ -496,12 +620,27 @@ void ControlNode::updateGoalStatus(const agi::hardware::ControlDecision& decisio
 		_goal_status.active_trajectory.clear();
 		changed = true;
 	}
+	if (!active && _goal_status.active_maneuver != msg::GoalStatus::NO_MANEUVER) {
+		_goal_status.active_maneuver = msg::GoalStatus::NO_MANEUVER;
+		changed = true;
+	}
 	if (_goal_status.active_valid != active || _goal_status.active_phase != phase ||
 	    _goal_status.pause_active != decision.pause_active) {
 		_goal_status.pause_active = decision.pause_active;
 		_goal_status.active_reason = active ? decision.goal_rejection : decision.reason;
 		_goal_status.active_valid = active;
 		_goal_status.active_phase = phase;
+		changed = true;
+	}
+	if (active && _goal_status.active_maneuver == msg::GoalStatus::LANDING && active_route.points.empty()) {
+		_goal_status.active_maneuver = msg::GoalStatus::NO_MANEUVER;
+		_goal_status.active_reason = decision.goal_event;
+		changed = true;
+	}
+	const bool takeoff_ready =
+	        _goal_status.takeoff_enabled && _goal_status.arm_origin_valid && decision.mode == agi::hardware::Mode::AutoStandby;
+	if (_goal_status.takeoff_ready != takeoff_ready) {
+		_goal_status.takeoff_ready = takeoff_ready;
 		changed = true;
 	}
 	if (changed) publishGoalStatus();
@@ -588,7 +727,7 @@ bool ControlNode::enqueueRoute(const agi::hardware::OnlineRoute& route, const st
 		rejection = "output/state reset pending";
 	else if (_pending_pause)
 		rejection = "pause_hover pending";
-	else if (_pending_goal || _pending_route || _pending_trajectory)
+	else if (_pending_goal || _pending_route || _pending_trajectory || _pending_landing)
 		rejection = "another target pending";
 	else
 		rejection = _goal_rejection;
@@ -641,10 +780,14 @@ void ControlNode::runCycle(bool computation_requested) {
 	                                                  stampSeconds(_authority.header.stamp), stampSeconds(_health.header.stamp)}));
 	const double wall = monotonicSeconds();
 	const double safety_now = _simulation_time ? _control_time : wall;
-	const bool fault =
-	        _output_fault || (std::isfinite(_previous_clock) &&
-		                  (_control_time < _previous_clock || (_timing_checks && _control_time - _previous_clock > 0.25)));
+	const bool clock_reset = std::isfinite(_previous_clock) &&
+	                         (_control_time < _previous_clock || (_timing_checks && _control_time - _previous_clock > 0.25));
+	const bool fault = _output_fault || clock_reset;
 	const auto warm_before = _pilot->warmCycles();
+	if (clock_reset) {
+		clearArmOrigin();
+		_observed_disarmed = false;
+	}
 	if (fault) {
 		clearPendingGoal("output/state/clock reset");
 		_pilot->reportOutputFault();
@@ -737,8 +880,25 @@ void ControlNode::runCycle(bool computation_requested) {
 		evidence.estimator_ready = evidence.navigation_ready = navigation_valid;
 		evidence.accuracy_ok = navigation_valid;
 	}
-	const auto receiver_policy =
-	        _mavlink_receiver ? agi::hardware::ReceiverPolicy::MavlinkSwitches : agi::hardware::ReceiverPolicy::LatchedSwitches;
+	const auto receiver_policy = _mavlink_receiver   ? agi::hardware::ReceiverPolicy::MavlinkSwitches
+	                             : _fc_event_control ? agi::hardware::ReceiverPolicy::LatchedSwitches
+	                                                 : agi::hardware::ReceiverPolicy::FreshSamples;
+	if (SafetyGate::receiverFailure(evidence, receiver_policy) || evidence.kill) {
+		clearArmOrigin();
+		_observed_disarmed = false;
+	} else if (computation_requested && evidence.armed && std::isfinite(_arm_observed_time) &&
+	           _state_receive_time >= _arm_observed_time && navigation_valid && state.valid() &&
+	           timely(_control_time, state.t, SafetyGate::kStateMaxAge) && std::abs(state.q().norm() - 1.0) < 1e-3 &&
+	           (!_fc_event_control || (_state.fc_flags & kFcArmedFlag))) {
+		// The FC resets Z and may enable XY on ARM. The armed estimator
+		// snapshot prevents recording the last valid pre-ARM coordinates.
+		_goal_status.arm_origin_enu.x = state.p.x();
+		_goal_status.arm_origin_enu.y = state.p.y();
+		_goal_status.arm_origin_enu.z = state.p.z();
+		_goal_status.arm_origin_valid = true;
+		_arm_observed_time = kUnknownTime;
+		publishGoalStatus();
+	}
 	const bool healthy_idle = _fc_event_control && !computation_requested && !fault && navigation_valid && state.valid() &&
 	                          timely(_control_time, state.t, state_max_age) && evidence.armed && !evidence.kill &&
 	                          (!_mavlink_receiver || evidence.arm_switch) &&
@@ -777,14 +937,30 @@ void ControlNode::runCycle(bool computation_requested) {
 	const bool pause = _pending_pause;
 	const auto goal = pause ? std::nullopt : _pending_goal;
 	const auto route = pause ? std::nullopt : _pending_route;
+	agi::hardware::ArmRelativeRequest arm_relative;
+	if (_pending_landing) {
+		if (output_fresh && _output.override_active && _output.control_session_start == _session_start) {
+			arm_relative.maneuver = ArmRelativeManeuver::Landing;
+			if (_goal_status.arm_origin_valid) arm_relative.target = armRelativeTarget(kLandingHeight);
+		} else if (_pending_goal_sequence == _goal_status.request_sequence) {
+			_goal_status.request_state = msg::GoalStatus::REJECTED;
+			_goal_status.request_reason = "AUTO output not active or stale";
+			publishGoalStatus();
+		}
+	} else if (_goal_status.takeoff_enabled && evidence.auto_switch && _pilot->mode() != agi::hardware::Mode::AutoActive) {
+		arm_relative.maneuver = ArmRelativeManeuver::Takeoff;
+		if (_goal_status.arm_origin_valid) arm_relative.target = armRelativeTarget(_goal_status.takeoff_height_m);
+	}
 	_pending_route.reset();
 	_pending_pause = false;
 	_pending_goal.reset();
-	const bool fenced = _mavlink_receiver || _fc_event_control;
+	_pending_landing = false;
+	const bool fenced = _mavlink_receiver || _fc_event_control || arm_relative.maneuver != ArmRelativeManeuver::None;
 	const agi::Vector<3> fence_min = fenced ? agi::Vector<3>(_geofence_min.data()) : agi::Vector<3>::Constant(-agi::INF);
 	const agi::Vector<3> fence_max = fenced ? agi::Vector<3>(_geofence_max.data()) : agi::Vector<3>::Constant(agi::INF);
-	const auto decision = _pilot->tick(state, evidence, _shadow_only, navigation_valid, computation_requested, goal ? &*goal : nullptr,
-	                                   pause, fence_min, fence_max, route ? &*route : nullptr, pause ? nullptr : trajectory);
+	const auto decision =
+	        _pilot->tick(state, evidence, _shadow_only, navigation_valid, computation_requested, goal ? &*goal : nullptr, pause,
+		             fence_min, fence_max, route ? &*route : nullptr, pause ? nullptr : trajectory, arm_relative);
 	_goal_rejection = decision.goal_rejection;
 	updateGoalStatus(decision, goal, pause, route.has_value(), trajectory && !pause ? _trajectory_filename : "");
 	_cycle_end_time = monotonicSeconds();

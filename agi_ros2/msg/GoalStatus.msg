@@ -40,3 +40,14 @@ bool route_preparing
 # CSV identity follows the retained request and active identities above.
 string requested_trajectory
 string active_trajectory
+
+# Settings live in the current control session. The origin is in odom ENU.
+bool takeoff_enabled
+float64 takeoff_height_m
+bool takeoff_ready
+bool arm_origin_valid
+geometry_msgs/Point arm_origin_enu
+uint8 NO_MANEUVER=0
+uint8 TAKEOFF=1
+uint8 LANDING=2
+uint8 active_maneuver

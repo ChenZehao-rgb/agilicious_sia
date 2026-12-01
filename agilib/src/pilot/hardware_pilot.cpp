@@ -8,6 +8,11 @@
 
 namespace agi::hardware {
 namespace {
+bool insideFence(const Vector<3>& point, const Vector<3>& minimum, const Vector<3>& maximum) {
+	return point.allFinite() && (minimum.array() < maximum.array()).all() && (point.array() >= minimum.array()).all() &&
+	       (point.array() <= maximum.array()).all();
+}
+
 class CommandSink final : public BridgeBase {
 public:
 	explicit CommandSink(const TimeFunction& clock) : BridgeBase("Hardware command sink", clock, 0.0, 0, false, false) {}
@@ -28,6 +33,7 @@ HardwarePilot::HardwarePilot(const PilotParams& params, TimeFunction clock, Time
           _go_to_pose_max_acc(params.go_to_pose_max_acc_),
           _yaw_rate_max(params.quad_.omega_max_.z()),
           _brake_deceleration(params.brake_deceleration_),
+          _start_land_speed(params.start_land_speed_),
           _owner(std::this_thread::get_id()),
           _reference(std::make_shared<CapturedReference>()),
           _gate(policy, observation_delay, receiver_policy) {
@@ -99,6 +105,11 @@ void HardwarePilot::clearRoute() {
 	_reference->cancelSmoothPreparation();
 }
 
+bool HardwarePilot::startRouteLeg(const OnlineRoute& route, size_t index, double now, double velocity, double acceleration) {
+	if (route.landing && index + 1 == route.points.size()) velocity = std::min(velocity, _start_land_speed);
+	return _reference->goToPosition(route.points[index], now, velocity, acceleration, _yaw_rate_max, !route.landing);
+}
+
 std::string HardwarePilot::goalRejection(const QuadState& state, double now, bool internal) {
 	if (!internal && (_reference->smoothPreparing() || _route_running)) return "route active/preparing";
 	if (!_reference_active) return "AUTO reference inactive";
@@ -128,7 +139,7 @@ void HardwarePilot::reportOutputFault() {
 ControlDecision HardwarePilot::tick(const QuadState& state, Evidence evidence, bool shadow_only, bool navigation_valid,
                                     bool computation_requested, const Vector<3>* go_to_position, bool pause_hover,
                                     const Vector<3>& fence_min, const Vector<3>& fence_max, const OnlineRoute* route,
-                                    std::shared_ptr<SampledTrajectory> trajectory) {
+                                    std::shared_ptr<SampledTrajectory> trajectory, const ArmRelativeRequest& arm_relative) {
 	checkOwner();
 	const bool was_preparing = _reference->smoothPreparing();
 	if (_navigation_policy == NavigationPolicy::FcFused &&
@@ -176,12 +187,17 @@ ControlDecision HardwarePilot::tick(const QuadState& state, Evidence evidence, b
 	if (shadow_only && ready && receiver_ok && evidence.controller_warm && !evidence.auto_switch) _shadow_low_seen = true;
 	const bool candidate = !_reference_active && ready && receiver_ok && evidence.armed && evidence.auto_switch && !_previous_auto &&
 	                       (shadow_only ? (_shadow_low_seen && evidence.controller_warm) : _gate.canEnterAuto(evidence));
+	const bool takeoff = !shadow_only && candidate && arm_relative.maneuver == ArmRelativeManeuver::Takeoff;
+	const bool landing = arm_relative.maneuver == ArmRelativeManeuver::Landing;
+	if (takeoff || landing) result.maneuver = arm_relative.maneuver;
 	if (evidence.auto_switch) _shadow_low_seen = false;
 	std::string compute_failure;
 	bool goal_installed = false;
 	bool route_queued = false;
 	bool segment_ended = false;
-	if (pause_hover)
+	if (landing)
+		result.goal_event = "landing rejected: AUTO/state/authorization unavailable";
+	else if (pause_hover)
 		result.goal_event = "pause_hover rejected: AUTO/state/authorization unavailable";
 	else if (trajectory)
 		result.goal_event = "CSV trajectory rejected: AUTO/state/authorization unavailable";
@@ -195,9 +211,8 @@ ControlDecision HardwarePilot::tick(const QuadState& state, Evidence evidence, b
 		const auto begin = std::chrono::steady_clock::now();
 		try {
 			_pilot->odometryCallback(state);
-			// Manual warmup follows the vehicle. Only a candidate AUTO edge freezes
-			// position/yaw and starts relative time; no automatic takeoff API is used.
-			if (!_reference_active) _reference->capture(state, now, candidate);
+			// Manual warmup follows the vehicle. The AUTO edge captures the entry pose.
+			if (!_reference_active) _reference->capture(state, now, candidate && !takeoff);
 			if (_online_moving && !_reference->movingAt(now)) {
 				_online_moving = false;
 				segment_ended = true;
@@ -206,7 +221,25 @@ ControlDecision HardwarePilot::tick(const QuadState& state, Evidence evidence, b
 				                ? "pause_hover segment ended; holding stop point (stability requires actual state)"
 				                : "go_to_position segment ended; holding target (arrival requires stable state)";
 			}
-			if (pause_hover && _reference_active) {
+			if (takeoff) {
+				const auto& target = arm_relative.target;
+				if (pause_hover)
+					result.goal_event = "takeoff rejected: pause pending";
+				else if (!target)
+					result.goal_event = "takeoff rejected: unlock position unavailable";
+				else if (!insideFence(state.p, fence_min, fence_max) || !insideFence(*target, fence_min, fence_max))
+					result.goal_event = "takeoff rejected: start or target outside configured geofence";
+				else if (target->z() <= state.p.z())
+					result.goal_event = "takeoff rejected: target must be above current position";
+				else if (!std::isfinite(_start_land_speed) || _start_land_speed <= 0 ||
+				         !_reference->goToPosition(*target, now, std::min(_go_to_pose_max_vel, _start_land_speed),
+				                                   _go_to_pose_max_acc, _yaw_rate_max, false))
+					result.goal_event = "takeoff rejected: trajectory generation failed";
+				else {
+					_online_moving = _reference->movingAt(now);
+					goal_installed = true;
+				}
+			} else if (pause_hover && _reference_active) {
 				std::string rejection;
 				try {
 					rejection = _reference->pauseHover(now, _brake_deceleration, fence_min, fence_max);
@@ -219,6 +252,42 @@ ControlDecision HardwarePilot::tick(const QuadState& state, Evidence evidence, b
 					_online_moving = _reference->movingAt(now);
 				} else
 					result.goal_event = "pause_hover rejected: " + rejection;
+			} else if (landing && !shadow_only && receiver_ok && _gate.mode() == Mode::AutoActive) {
+				std::string rejection = goalRejection(state, now);
+				const auto& target = arm_relative.target;
+				if (rejection.empty() && !target) rejection = "unlock position unavailable";
+				if (rejection.empty() && !insideFence(*target, fence_min, fence_max))
+					rejection = "target outside configured geofence";
+				if (rejection.empty() && (!std::isfinite(_start_land_speed) || _start_land_speed <= 0))
+					rejection = "invalid start_land_speed";
+				if (rejection.empty()) {
+					const Vector<3> hover = _reference->getSetpoint(state, now).state.p;
+					Vector<3> overhead = *target;
+					overhead.z() = hover.z();
+					if (hover.z() < target->z())
+						rejection = "hover reference below landing height";
+					else if (!insideFence(hover, fence_min, fence_max) || !insideFence(overhead, fence_min, fence_max))
+						rejection = "hover reference or return waypoint outside configured geofence";
+					else {
+						OnlineRoute plan;
+						plan.landing = true;
+						if ((hover - overhead).head<2>().norm() > 1e-6 && hover.z() > target->z())
+							plan.points.push_back(overhead);
+						plan.points.push_back(*target);
+						if (startRouteLeg(plan, 0, now, _go_to_pose_max_vel, _go_to_pose_max_acc)) {
+							_route = std::move(plan);
+							_route_index = 0;
+							_route_running = true;
+							_route_velocity = _go_to_pose_max_vel;
+							_route_acceleration = _go_to_pose_max_acc;
+							_online_moving = _reference->movingAt(now);
+							goal_installed = true;
+						} else {
+							rejection = "trajectory generation failed";
+						}
+					}
+				}
+				if (!rejection.empty()) result.goal_event = "landing rejected: " + rejection;
 			} else if (trajectory) {
 				const std::string rejection = goalRejection(state, now);
 				if (!rejection.empty())
@@ -299,23 +368,25 @@ ControlDecision HardwarePilot::tick(const QuadState& state, Evidence evidence, b
 				if (_route.smooth) _route_index = _reference->smoothWaypointIndex(now);
 				if (goalRejection(state, now, true).empty()) {
 					if (!_route.smooth && _route_index + 1 < _route.points.size()) {
-						if (_reference->goToPosition(_route.points[_route_index + 1], now, _route_velocity,
-						                             _route_acceleration, _yaw_rate_max)) {
+						if (startRouteLeg(_route, _route_index + 1, now, _route_velocity, _route_acceleration)) {
 							++_route_index;
 							_online_moving = true;
 							result.goal_event = "route advancing after actual stable hover";
 						} else {
+							result.goal_event = _route.landing
+							                            ? "landing cancelled: descent planning failed"
+							                            : "route cancelled: next segment generation failed";
+							result.goal_event += "; holding current point";
 							clearRoute();
-							result.goal_event =
-							        "route cancelled: next segment generation failed; holding current point";
 						}
 					} else {
 						_route_running = false;
 					}
 				}
 			}
-			if (!_reference_registered) _reference_registered = _pilot->addReference(_reference);
-			if (_reference_registered && _pilot->runPipelineChecked(now)) {
+			const bool compute_reference = !takeoff || goal_installed;
+			if (compute_reference && !_reference_registered) _reference_registered = _pilot->addReference(_reference);
+			if (compute_reference && _reference_registered && _pilot->runPipelineChecked(now)) {
 				const auto& references = _pilot->getReferenceSetpoints();
 				if (!references.empty()) result.reference = references.front().state;
 				const Command command = _pilot->getCommand();
@@ -325,7 +396,7 @@ ControlDecision HardwarePilot::tick(const QuadState& state, Evidence evidence, b
 					evidence.command_valid = true;
 					evidence.command_time = _steady_clock();
 				}
-			} else {
+			} else if (compute_reference) {
 				compute_failure = "reference registration or control pipeline failed";
 			}
 		} catch (const std::exception& error) {
@@ -386,7 +457,13 @@ ControlDecision HardwarePilot::tick(const QuadState& state, Evidence evidence, b
 		result.goal_event = "go_to_position cleared: control/safety check failed";
 	if (goal_installed) {
 		result.goal_accepted = _reference_active;
-		if (pause_hover)
+		if (takeoff)
+			result.goal_event = _reference_active ? "takeoff accepted: climb reference installed"
+			                                      : "takeoff rejected: control/safety check failed after planning";
+		else if (landing)
+			result.goal_event = _reference_active ? "landing accepted: return and hover above unlock position"
+			                                      : "landing rejected: control/safety check failed after planning";
+		else if (pause_hover)
 			result.goal_event = _reference_active ? "pause_hover accepted: braking/hover reference installed or already active"
 			                                      : "pause_hover rejected: control/safety check failed after planning";
 		else if (trajectory)
@@ -399,6 +476,7 @@ ControlDecision HardwarePilot::tick(const QuadState& state, Evidence evidence, b
 			result.goal_event = _reference_active ? "go_to_position accepted: absolute odom target installed"
 			                                      : "go_to_position rejected: control/safety check failed after planning";
 	}
+	if (takeoff && !goal_installed && result.goal_event.empty()) result.goal_event = "takeoff rejected: trajectory generation failed";
 	result.pause_active = _reference->pauseActive();
 	if (_reference->hasOnlineTarget()) {
 		result.active_endpoint = _route.points.empty() ? _reference->onlineEndpoint() : _route.points[_route_index];

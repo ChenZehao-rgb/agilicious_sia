@@ -21,7 +21,8 @@ public:
 	bool startSampledTrajectory(std::shared_ptr<SampledTrajectory> trajectory, double now, const Vector<3>& fence_min,
 	                            const Vector<3>& fence_max);
 	// Online references are already in odom; the configured CSV keeps its capture transform.
-	bool goToPosition(const Vector<3>& position, double now, double max_velocity, double max_acceleration, double yaw_rate_max) {
+	bool goToPosition(const Vector<3>& position, double now, double max_velocity, double max_acceleration, double yaw_rate_max,
+	                  bool turn_toward_target = true) {
 		if (!position.allFinite() || !std::isfinite(now) || !std::isfinite(max_velocity) || max_velocity <= 0 ||
 		    !std::isfinite(max_acceleration) || max_acceleration <= 0 || !std::isfinite(yaw_rate_max) || yaw_rate_max <= 0)
 			return false;
@@ -29,7 +30,7 @@ public:
 		start.t = 0;
 		const Vector<3> displacement = position - start.p;
 		const double heading = start.getYaw();
-		const double heading_delta = displacement.head<2>().norm() > 1e-6
+		const double heading_delta = turn_toward_target && displacement.head<2>().norm() > 1e-6
 		                                     ? std::remainder(std::atan2(displacement.y(), displacement.x()) - heading, 2 * M_PI)
 		                                     : 0.0;
 		// Solve yaw relative to the held heading to cross +/-pi along the shortest arc.

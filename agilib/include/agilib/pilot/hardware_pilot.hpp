@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -9,9 +10,15 @@
 
 namespace agi::hardware {
 enum class OnlineGoalPhase : uint8_t { None, Moving, Settling, Stable };
+enum class ArmRelativeManeuver : uint8_t { None, Takeoff, Landing };
+struct ArmRelativeRequest {
+	ArmRelativeManeuver maneuver = ArmRelativeManeuver::None;
+	std::optional<Vector<3>> target;
+};
 struct OnlineRoute {
 	std::vector<Vector<3>> points;
 	bool smooth = false;
+	bool landing = false;
 };
 struct ControlDecision {
 	Command command;
@@ -31,12 +38,13 @@ struct ControlDecision {
 	bool route_preparing{false};
 	bool route_request_result{false};
 	bool goal_pending{false};
+	ArmRelativeManeuver maneuver{ArmRelativeManeuver::None};
 	size_t waypoint_index{0};
 	Vector<3> active_endpoint{Vector<3>::Zero()};
 	OnlineGoalPhase online_goal_phase{OnlineGoalPhase::None};
 };
 
-// Single-owner 100 Hz coordination, without device I/O or automatic takeoff.
+// Single-owner 100 Hz coordination, without device I/O.
 class HardwarePilot {
 public:
 	explicit HardwarePilot(const PilotParams& params, TimeFunction clock, TimeFunction steady_clock = {},
@@ -46,7 +54,8 @@ public:
 	ControlDecision tick(const QuadState& fused_state, Evidence evidence, bool shadow_only = false, bool navigation_valid = false,
 	                     bool computation_requested = true, const Vector<3>* go_to_position = nullptr, bool pause_hover = false,
 	                     const Vector<3>& fence_min = Vector<3>::Constant(-INF), const Vector<3>& fence_max = Vector<3>::Constant(INF),
-	                     const OnlineRoute* route = nullptr, std::shared_ptr<SampledTrajectory> trajectory = nullptr);
+	                     const OnlineRoute* route = nullptr, std::shared_ptr<SampledTrajectory> trajectory = nullptr,
+	                     const ArmRelativeRequest& arm_relative = {});
 	const OnlineRoute& activeRoute() const { return _route; }
 	std::pair<double, double> getTrajectoryParameters() const;
 	bool setTrajectoryParameters(double max_velocity, double max_acceleration);
@@ -59,6 +68,7 @@ private:
 	void checkOwner() const;
 	std::string goalRejection(const QuadState& state, double now, bool internal = false);
 	void clearRoute();
+	bool startRouteLeg(const OnlineRoute& route, size_t index, double now, double velocity, double acceleration);
 	OnlineRoute _route;
 	OnlineRoute _preparing_route;
 	size_t _route_index = 0;
@@ -77,6 +87,7 @@ private:
 	double _go_to_pose_max_acc;
 	const double _yaw_rate_max;
 	const double _brake_deceleration;
+	const double _start_land_speed;
 	const std::thread::id _owner;
 	std::unique_ptr<Pilot> _pilot;
 	std::shared_ptr<BridgeBase> _sink;

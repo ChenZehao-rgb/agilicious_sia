@@ -262,11 +262,81 @@ $('pause').onclick = async () => {
   } catch (_) { $('submission').textContent = '连接中断：暂停结果未确认。请查看控制端全局反馈；不会自动重试。'; }
   finally { $('pause').disabled = false; }
 };
+let takeoffDraft = false, maneuverBusy = false;
+$('takeoff-enabled').onchange = $('takeoff-height').oninput = () => { takeoffDraft = true; renderTelemetry(); };
+$('takeoff-enabled').disabled = $('takeoff-height').disabled = false;
+
+function renderManeuvers(goal, computation, state, authority, output, httpOK) {
+  const session = goal && computation && goal.control_session_start === computation.control_session_start ? goal.control_session_start : null;
+  const controlOnline = httpOK && fresh('computation_status');
+  const feedbackCurrent = session !== null;
+  const connected = controlOnline && feedbackCurrent && Object.hasOwn(goal, 'takeoff_height_m');
+  const available = connected && !computation.shadow_only;
+  if (connected && !takeoffDraft && !maneuverBusy) {
+    $('takeoff-enabled').checked = goal.takeoff_enabled;
+    $('takeoff-height').value = goal.takeoff_height_m > 0 ? goal.takeoff_height_m : '';
+  }
+  $('takeoff-enabled').disabled = $('takeoff-height').disabled = maneuverBusy;
+  const height = read('takeoff-height');
+  $('takeoff-apply').disabled = !available || maneuverBusy || !num(height) || height <= 0;
+  const stateReady = fresh('fused_state') && state?.clock_id === goal?.clock_id && (state?.fc_state_valid || state?.initialized);
+  const originHeight = goal?.arm_origin_valid && stateReady
+    ? state.position.z - goal.arm_origin_enu.z : null;
+  const takeoffState = !controlOnline ? '可先编辑设置，等待控制端上线后应用'
+    : !feedbackCurrent ? '等待当前控制会话的起飞设置反馈'
+    : !connected ? '遥测缺少起飞设置字段 · 检查控制端和地面站版本'
+    : !available ? '影子模式 · 起飞设置暂不能应用'
+    : !goal.takeoff_enabled ? '一键起飞未启用'
+    : goal.takeoff_ready ? '起飞就绪 · 请用遥控器切 AUTO'
+      : goal.arm_origin_valid ? '等待 AUTO 就绪' : '等待记录解锁位置';
+  const receiverReady = fresh('authority') && authority?.receiver_valid && authority.rc_link && authority.armed &&
+    authority.auto_switch && !authority.kill;
+  const outputReady = fresh('output_status') && output?.override_active && output.control_session_start === session;
+  $('land').disabled = !available || maneuverBusy || !stateReady || !goal?.arm_origin_valid ||
+    !receiverReady || !outputReady || !computation?.hover_stable;
+  let phase = '';
+  if (available && stateReady && goal.active_valid && outputReady) {
+    const stable = goal.active_phase === 3;
+    if (goal.active_maneuver === 1) phase = stable ? '起飞完成 · 稳定悬停' : '起飞目标执行中';
+    if (goal.active_maneuver === 2) {
+      const returning = goal.active_waypoint_index + 1 < goal.active_route_enu.length;
+      phase = returning ? '返航中 · 保持高度' : stable ? '终点悬停 · 等待遥控器上锁' : '下降至解锁点上方 0.30 m';
+    }
+  }
+  $('takeoff-state').textContent = [takeoffState, takeoffDraft ? '有未应用的设置' : '', phase,
+    num(originHeight) ? `融合高度 ${fmt(originHeight)} m（相对解锁点）` : '']
+    .filter(Boolean).join('\n');
+}
+
+async function sendManeuver(path, payload) {
+  maneuverBusy = true;
+  $('maneuver-result').textContent = '等待控制端反馈…';
+  renderTelemetry();
+  try {
+    const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload), signal: AbortSignal.timeout(3500)});
+    const result = await response.json();
+    if (result.status === 'applied') takeoffDraft = false;
+    $('maneuver-result').textContent = result.message || result.error || '结果未确认';
+  } catch (_) {
+    $('maneuver-result').textContent = '连接中断，结果未确认。请查看控制端反馈。';
+  } finally {
+    maneuverBusy = false;
+    renderTelemetry();
+  }
+}
+$('takeoff-apply').onclick = () => {
+  if (!$('takeoff-apply').disabled)
+    sendManeuver('/api/takeoff', {enabled: $('takeoff-enabled').checked, height_m: read('takeoff-height')});
+};
+$('land').onclick = () => { if (!$('land').disabled) sendManeuver('/api/land', {}); };
+
 function renderTelemetry() {
   renderRuntime();
   const state = data('fused_state'), authority = data('authority'), health = data('health'), output = data('output_status');
   const goal = data('goal_status'), computation = data('computation_status');
   const httpOK = lastHTTP > 0 && !httpFailure && performance.now() - lastHTTP < 1500;
+  renderManeuvers(goal, computation, state, authority, output, httpOK);
   const fcHealth = data('sensors/fc/estimator_status');
   const magKnown = httpOK && fresh('sensors/fc/estimator_status') && fcHealth?.valid && fcHealth.clock_aligned &&
     fcHealth.version === 1 && !!(fcHealth.flags & 0x80);
@@ -315,7 +385,8 @@ function renderTelemetry() {
     const requested = goal.request_source === 'go_to_geographic_position' ? goal.requested_geographic : goal.requested_enu;
     const values = goal.request_source === 'execute_trajectory' ? `CSV ${goal.requested_trajectory}` : goal.request_source === 'go_to_geographic_route' ? `${goal.requested_route?.points?.length || 0} 个航点 · ${goal.requested_route?.mode === 1 ? '平滑' : '直线'}路线` : goal.request_source === 'pause_hover' ? '暂停并悬停' : goal.request_source === 'go_to_geographic_position' ? `${fmt(requested.latitude, 8)}, ${fmt(requested.longitude, 8)}, ${fmt(requested.altitude_msl)} m MSL`
       : `${fmt(requested.x)}, ${fmt(requested.y)}, ${fmt(requested.z)} m (${goal.request_frame})`;
-    $('request').textContent = `#${goal.request_sequence} · ${['无请求', '待处理', '已接受', '已拒绝'][goal.request_state] || '未知'}\n${values}\n${goal.request_reason}`;
+    const action = {takeoff: '一键起飞', land: '一键降落'}[goal.request_source];
+    $('request').textContent = `#${goal.request_sequence} · ${['无请求', '待处理', '已接受', '已拒绝'][goal.request_state] || '未知'}\n${action ? action + ' · ' : ''}${values}\n${goal.request_reason}`;
   } else $('request').textContent = '尚无目标请求';
   const reasons = [['目标', goal?.active_reason], ['控制', computation?.reason], ['输出', output?.reason],
     ['最近故障', output?.last_fault], ['健康', health?.reason]]
