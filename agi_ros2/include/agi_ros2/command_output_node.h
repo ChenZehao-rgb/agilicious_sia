@@ -41,7 +41,7 @@ private:
 	void publishStatus();
 	void reportFault(const std::string& reason);
 	std::array<uint16_t, 4> mapCommand() const;
-	bool sendUdp(const std::array<uint16_t, 4>& channels, bool armed);
+	bool sendUdp(const std::array<uint16_t, 4>& channels, bool arm, bool auto_switch = false);
 
 	const std::string _clock_id;
 	const double _session_start;
@@ -51,6 +51,7 @@ private:
 	bool _shadow_only = false;
 	bool _simulation_time = false;
 	bool _latched_receiver = false;
+	bool _mavlink_receiver = false;
 	bool _timing_checks = true;
 	agi::hardware::NavigationPolicy _navigation_policy = agi::hardware::NavigationPolicy::Rtk;
 	double _mass = 0.0;
@@ -67,6 +68,7 @@ private:
 	std::unique_ptr<agi::hardware::SafetyGate> _gate;
 	msg::ControlCommand _command;
 	msg::Authority _authority;
+	msg::Authority _sitl_receiver;
 	msg::Health _health;
 	msg::FusedState _fused_state;
 	rclcpp::Subscription<msg::FusedState>::SharedPtr _fused_state_sub;
@@ -89,6 +91,7 @@ private:
 	bool _last_status_active = false;
 	rclcpp::Subscription<msg::ControlCommand>::SharedPtr _command_sub;
 	rclcpp::Subscription<msg::Authority>::SharedPtr _authority_sub;
+	rclcpp::Subscription<msg::Authority>::SharedPtr _sitl_receiver_sub;
 	rclcpp::Subscription<msg::Health>::SharedPtr _health_sub;
 	rclcpp::Publisher<msg::OutputStatus>::SharedPtr _status_pub;
 	rclcpp::Publisher<msg::OutputTiming>::SharedPtr _timing_pub;

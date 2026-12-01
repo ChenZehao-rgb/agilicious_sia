@@ -135,7 +135,7 @@ HTTP 超时显示结果未确认，不自动重发。刷新/关闭网页、退�
 | runtime_mode | 本机实际启动命令与顺序 |
 | --- | --- |
 | hardware（默认） | `python3 agi_ros2/scripts/launch_realtime.py mode:=hardware shadow_only:=false` |
-| simulation | `python3 betaflight_sitl/run.py` → 本次日志出现 `Betaflight SITL is ready` 且进程存活 → `./agi_ros2/scripts/launch.sh` → `ros2 run agi_ros2 sim_rc.py --ros-args -p use_sim_time:=false` |
+| simulation | `run.py --runtime-config` → 本次日志出现 `Betaflight SITL is ready` 且进程存活 → `launch.sh runtime_config:=` → `sim_rc.py --ros-args -p runtime_config:=`。三个入口共用仓库的 `agi_ros2/config/simulation.yaml`。 |
 
 `runtime_mode` 仅 hardware/simulation，启动时只读。自动定位依次检查当前工作目录及其父目录、
 实际加载的 runtime_launcher.py（源码或安装副本）所在目录及其父目录；以 agi_ros2/package.xml
@@ -156,8 +156,9 @@ systemd 仍填写实际 WorkingDirectory，模板内的相对 source 也依赖�
 硬件“启动中”持续到 launch_realtime 报告四个节点 FIFO 配置；“运行中”仍只表示入口进程存活，
 不代表传感器/导航就绪、ARM/AUTO 已开启或输出已接管。sudo、节点检查失败均保留实际退出原因。
 
-sim_rc 默认会以 **50 Hz** 发布 Authority：armed=false、auto_switch=false、kill=true、throttle=1000、
-roll/pitch/yaw=1500。用户负责后续遥控操作；按钮/启动器不执行 ros2 param set，不解除 KILL，不 ARM/AUTO，
+sim_rc 默认以 **50 Hz** 发送低 ARM、低 AUTO 和最低油门。普通 `mocap` 与 `ros_ekf`
+由输出节点统一发送 UDP 遥控帧，并由配套 SITL 固件的 MAVLink 反馈生成 Authority。
+`fc_fused` 和显式延迟实验由 sim_rc 直接发布 Authority。用户负责后续遥控操作；按钮/启动器不执行 ros2 param set，不解除 KILL，不 ARM/AUTO，
 不改变油门。原有入口退出清理保持，包括仿真的既有 disarm 清理。
 
 ### 实机测试前校时

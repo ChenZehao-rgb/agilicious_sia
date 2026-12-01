@@ -52,7 +52,7 @@ StateFusionNode::StateFusionNode()
 	if (mode != "sitl" && mode != "hardware") throw std::invalid_argument("mode must be sitl or hardware");
 	if (mode == "hardware" && get_parameter("use_sim_time").as_bool())
 		throw std::invalid_argument("Hardware fusion requires use_sim_time=false");
-	_latched_receiver = mode == "hardware";
+	_latched_receiver = declareMavlinkReceiver(*this, mode);
 	const auto profile = loadRuntimeConfig(*this, mode);
 	const auto configured = [this, &descriptor, &profile](const char* name, auto fallback) {
 		using Value = decltype(fallback);
@@ -114,7 +114,6 @@ StateFusionNode::StateFusionNode()
 	const bool mocap = _navigation_source == "mocap";
 	if (_navigation_source != "rtk" && _navigation_source != "gnss" && !mocap)
 		throw std::invalid_argument("navigation_source must be rtk, gnss or mocap");
-	if (mocap && mode != "hardware") throw std::invalid_argument("mocap requires hardware mode");
 	if (mocap) {
 		const auto format = state_config["mocap_message_type"];
 		const auto default_format = format.isDefined() ? format.as<std::string>() : "pose";

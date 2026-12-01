@@ -79,6 +79,7 @@ private:
 	bool _simulation_time = false;
 	bool _timing_checks = true;
 	bool _fc_event_control = false;
+	bool _mavlink_receiver = false;
 	FcControlSchedule _fc_schedule;
 	double _cycle_end_time = NAN;
 	double _sample_age_before = NAN;

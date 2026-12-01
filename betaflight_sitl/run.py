@@ -526,7 +526,7 @@ def validate_prearm_configuration(
     log("pre-arm Betaflight configuration verified (AETR / ACTUAL rates / RX / features)")
 
 
-def ensure_simulator_ports_free() -> None:
+def ensure_simulator_ports_free(sitl_mavlink: bool = False) -> None:
     """启动前占位探测 CLI/仿真所需端口，确认没有遗留进程仍在占用。
 
     通过 bind 成功与否判断端口是否空闲，随后在 finally 中全部关闭；这样后续
@@ -534,12 +534,15 @@ def ensure_simulator_ports_free() -> None:
     """
     checks = []
     try:
-        for socket_type, port in (
+        ports = [
             (socket.SOCK_STREAM, 5761),  # Betaflight CLI
             (socket.SOCK_DGRAM, 9002),   # 电机输出
             (socket.SOCK_DGRAM, 9003),   # 传感器状态
             (socket.SOCK_DGRAM, 9004),   # 遥控通道输入
-        ):
+        ]
+        if sitl_mavlink:
+            ports.append((socket.SOCK_STREAM, 5762))
+        for socket_type, port in ports:
             probe = socket.socket(socket.AF_INET, socket_type)
             checks.append(probe)
             # 与真实监听方保持一致：Betaflight / 仿真器都用 SO_REUSEADDR 绑定，
@@ -657,7 +660,10 @@ def prepare_runtime_betaflight(
                 import yaml
                 with arm_bridge_config.open() as stream:
                     profile = yaml.safe_load(stream)
-                if profile.get('state', {}).get('source') == 'fc_fused':
+                source = profile.get('state', {}).get('source', 'ros_ekf')
+                sitl_mavlink = profile.get('mode') == 'sitl' and source in ('ros_ekf', 'mocap') and not (
+                    profile['flight'].get('sitl_delay_test', False))
+                if source == 'fc_fused' or sitl_mavlink:
                     # UART2 is TCP 5762 in SITL. Only this isolated EEPROM is written.
                     run_cli_command(connection, 'feature GPS')
                     run_cli_command(connection, 'feature TELEMETRY')
@@ -810,8 +816,6 @@ def main() -> int:
     # ---- 路径与产物布局 ----
     betaloop_home = args.betaloop_home.expanduser().resolve()
     aeroloop_home, source_world, source_elf = load_betaloop_config(betaloop_home)
-    # 确保模拟器端口可用
-    ensure_simulator_ports_free()
     build_root = REPO_ROOT / "build" / "betaflight_sitl"
     cmake_build = build_root / "agilib"
     plugin_build = build_root / "plugin"
@@ -822,6 +826,7 @@ def main() -> int:
     selected_controller = (args.controller or "mpc").upper()
     flight_arguments = []
     world_origin = None
+    sitl_mavlink = False
     if args.ros2:
         expected_betaflight_settings(bridge_config)  # Validate before generating runtime assets.
         selected_controller, flight_arguments = ros2_flight_selection(bridge_config, args.controller)
@@ -830,7 +835,12 @@ def main() -> int:
             profile = yaml.safe_load(stream)
             state_source = profile.get('state', {}).get('source', 'ros_ekf')
             world_origin = profile.get('world_origin')
+            delay_test = profile['flight'].get('sitl_delay_test', False)
+            if delay_test and state_source != 'ros_ekf':
+                raise ValueError('sitl_delay_test requires state.source=ros_ekf')
+            sitl_mavlink = state_source in ('ros_ekf', 'mocap') and not delay_test
         log(f"ROS 2 runtime configuration: {bridge_config}")
+    ensure_simulator_ports_free(sitl_mavlink)
     # 生成模型 / 世界文件的叠加副本，同样不改动 Aeroloop 原始资源。
     # 把aeroloop中的世界和模型复制到runtime/assets中，并返回叠加后的世界文件路径
     overlay_world, _ = prepare_assets(aeroloop_home, source_world, runtime / "assets", world_origin)
@@ -981,9 +991,14 @@ def main() -> int:
             str(REPO_ROOT / "agi_ros2/scripts/sensors.sh"),
             "--ros-args", "-p", "config_verified:=true", "-p", "state_source:=" + state_source,
         ]
+        if sitl_mavlink:
+            controller_cmd += ['-p', 'sitl_mavlink_receiver:=true']
+        if state_source == 'mocap':
+            controller_cmd += ['-p', 'mocap_topic:=' + profile['state'].get('mocap_topic', '/sensors/mocap/pose')]
         log("start flight in another terminal: " + shlex.join(["./agi_ros2/scripts/launch.sh", *flight_arguments]))
-        log("start simulated receiver in another terminal: ros2 run agi_ros2 sim_rc.py "
-            "--ros-args -p use_sim_time:=" + ("false" if state_source == "fc_fused" else "true"))
+        log("start simulated receiver in another terminal: " + shlex.join([
+            'ros2', 'run', 'agi_ros2', 'sim_rc.py', '--ros-args',
+            '-p', 'use_sim_time:=' + str(delay_test).lower(), '-p', 'runtime_config:=' + str(bridge_config)]))
 
     betaloop_process: Optional[subprocess.Popen] = None
     controller_process: Optional[subprocess.Popen] = None

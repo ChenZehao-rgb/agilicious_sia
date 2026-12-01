@@ -232,11 +232,31 @@ CLI 失败时，错误会给出隔离目录 `build/betaflight_sitl/runtime/betaf
 本机验证：连续 10 次 CLI 配置启动通过；AUTO 连续授权约 67 s，未来样本计数为 0，停止 SITL 后正常撤权。
 FC 的本地位置原点由固件估计器建立，不保证与 Gazebo 世界原点重合；在线目标以 `/fused_state` 的 odom 为准。
 
-如需旧 ROS EKF 仿真，将同一配置副本的 `state.source` 改为 `ros_ekf`，同时传给
-`run.py --runtime-config` 和 `launch.sh runtime_config:=`；该模式仍使用 `/clock`。
+如需在 ROS 端融合，复制 `simulation.yaml` 并把 `state.source` 改为 `mocap` 或 `ros_ekf`。
+`mocap` 使用 Gazebo 发布的 `/sensors/mocap/pose`（`PoseStamped`，`world` 坐标系），
+`ros_ekf` 使用模拟 RTK。两者均使用主机时间和飞控 MAVLink IMU。
+配套 SITL ELF 需应用 [RC MAVLink 时钟补丁](../betaflight_sitl/rc_mavlink_clock.patch) 后用上面的命令重新构建，
+并在 Betaloop 的 `config.txt` 中指向新 ELF。补丁让 `RC_CHANNELS_RAW.time_boot_ms` 与
+`TIMESYNC` 使用同一时钟，避免仿真时钟漂移导致 RC 证据失效。
+首次验证在同一主机运行以下三个入口，等终端 1 出现 `Betaflight SITL is ready` 再启动另外两个：
+
+```bash
+# 终端 1
+python3 betaflight_sitl/run.py --runtime-config /tmp/simulation.yaml
+# 终端 2
+./agi_ros2/scripts/launch.sh runtime_config:=/tmp/simulation.yaml
+# 终端 3，已 source ROS 和 agi_ros2 安装环境
+ros2 run agi_ros2 sim_rc.py --ros-args -p runtime_config:=/tmp/simulation.yaml
+```
+
+`sim_rc` 把模拟遥控交给 `command_output_node`，由后者统一通过 UDP 9004 送入飞控。
+飞控通过 TCP 5762 MAVLink 回传 CH5 ARM、CH8 AUTO、实际解锁状态及传感器数据。
+AUTO 授权期间，输出节点将四个杆量通道替换为控制命令。撤权时，下一帧 UDP 恢复模拟手动杆量。
+先观察未解锁时的 `/fused_state.estimator_ready`，再低油门解锁并等预热完成。
+需要模拟动捕停流时，可设 `ros2 param set /gazebo_sensors drop_mocap true`。
 机体参数和推力映射仍应对应各自真实/仿真机体，不能用配置相同来代替物理模型一致。
 
-终端 3，启动唯一模拟接收机：
+默认 `fc_fused` 的终端 3 使用：
 
 ```bash
 source install/agi_ros2/local_setup.bash
@@ -259,7 +279,7 @@ ros2 param set /sim_rc auto_switch true
 ros2 param set /sim_rc kill true
 ```
 
-旧 `ros_ekf` 模式的 `sim_rc` 使用 `use_sim_time:=true`。默认 FC 模式的模拟接收机
+显式开启 `sitl_delay_test` 的 `ros_ekf` 模式使用 `use_sim_time:=true`。默认 FC 模式的模拟接收机
 携带主机单调时钟和独立会话标识，沿用实机的开关有效性检查；RC 输入与输出传输仍是模拟接口。
 
 需要 CSV 时在 `simulation.yaml` 的 `flight.trajectory` 填路径，或传 `trajectory:=路径`。
@@ -311,12 +331,14 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
 SITL 可额外用 `/ground_truth` 验证真实仿真运动；撤权会清除在线目标，恢复 AUTO 后不会重放。
 
 已构建并 source ROS/安装环境后，可运行保留的 **ROS EKF** 到点回归（占用本机 SITL 端口，输出目录须不存在）。
-连续复测前确认没有其他模拟器占用 TCP 5761/5762：
+连续复测前确认没有其他模拟器占用 TCP 5761/5762 和 UDP 9004：
 
 ```bash
 ROS_DOMAIN_ID=94 ROS_LOCALHOST_ONLY=1 GZ_PARTITION=agi_online_goal \
   python3 agi_ros2/tests/test_sitl_go_to_position.py --output /tmp/agi_online_goal_check
 ```
+
+在同一测试命令加 `--state-source mocap`，可验证动捕到点、停流撤权、恢复后的新 AUTO 边沿和 KILL。
 
 脚本使用真实 `sim_rc` 的参数服务执行上述开关顺序，实际调用本节发点命令；
 配置副本选择 `ros_ekf` 并清空 CSV，保留正常时效检查，记录 rosbag、状态 CSV 和 `result.json`。
@@ -340,7 +362,9 @@ ROS_DOMAIN_ID=94 ROS_LOCALHOST_ONLY=1 GZ_PARTITION=agi_yaw_check \
 FC 与真值时间戳属于不同时钟域，测试用共同接收时间配对，位置比较使用悬停时捕获的原点差。
 SITL 必须配套重编译修正后的 Betaflight ELF，详见 [yaw 坐标约定](../betaflight_sitl/README.md#betaflight-内环增益)。
 
-`flight.sitl_delay_test` 默认 false。显式 `sitl_delay_test:=true` 仅用于保留的仿真延迟实验：
+`flight.sitl_delay_test` 默认 false。保留的延迟实验需在共享仿真配置中同时设置
+`state.source: ros_ekf` 和 `flight.sitl_delay_test: true`，并让 `sim_rc` 使用仿真时间。
+该实验沿用原有仿真传感器和 UDP 控制链：
 取消多项年龄/耗时/停流检查并重发旧命令，不能用该运行结果作为严格保护验收。
 hardware 模式拒绝启用此开关。旧独立控制器仍可用 `run.py --no-ros2`。
 

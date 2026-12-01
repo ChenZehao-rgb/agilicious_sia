@@ -1,0 +1,13 @@
+--- a/src/main/telemetry/mavlink.c
++++ b/src/main/telemetry/mavlink.c
+@@ -720,8 +720,8 @@
+ {
+     uint16_t msgLength;
+     mavlink_msg_rc_channels_raw_pack(MAVLINK_SYSTEM_ID, MAVLINK_COMPONENT_ID, &mavMsg,
+-        // time_boot_ms Timestamp (milliseconds since system boot)
+-        millis(),
++        // Use the same boot clock as TIMESYNC, including SITL host time.
++        (uint32_t)(mavlinkBootTimeUs() / 1000),
+         // port Servo output port (set of 8 outputs = 1 port). Most MAVs will just use one, but this allows to encode more than 8 servos.
+         0,
+         // chan1_raw RC channel 1 value, in microseconds

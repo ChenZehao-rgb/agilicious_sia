@@ -7,6 +7,7 @@
 #include <agi_ros2/msg/rtk.hpp>
 #include <cmath>
 #include <deque>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <gz/transport/Node.hh>
 #include <mutex>
 #include <nav_msgs/msg/odometry.hpp>
@@ -14,13 +15,16 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rosgraph_msgs/msg/clock.hpp>
 #include <sensor_msgs/msg/imu.hpp>
+#include <std_msgs/msg/bool.hpp>
 
 class GazeboSensors : public rclcpp::Node {
 public:
 	GazeboSensors() : Node("gazebo_sensors") {
 		const auto source = declare_parameter<std::string>("state_source", "ros_ekf");
-		if (source != "ros_ekf" && source != "fc_fused") throw std::invalid_argument("Invalid state_source");
+		if (source != "ros_ekf" && source != "fc_fused" && source != "mocap") throw std::invalid_argument("Invalid state_source");
 		_fc_fused = source == "fc_fused";
+		const bool mocap = source == "mocap";
+		_sitl_mavlink = declare_parameter<bool>("sitl_mavlink_receiver", mocap);
 		declare_parameter<double>("rtk_rate", 10.0);
 		declare_parameter<double>("rtk_delay", 0.08);
 		declare_parameter<double>("position_noise", 0.02);
@@ -30,29 +34,41 @@ public:
 		declare_parameter<bool>("heading_valid", true);
 		declare_parameter<bool>("drop_imu", false);
 		declare_parameter<bool>("drop_rtk", false);
+		declare_parameter<bool>("drop_mocap", false);
 		declare_parameter<bool>("config_verified", false);
-		if (!_fc_fused) {
+		if (!_fc_fused && !_sitl_mavlink) {
 			_imu = create_publisher<sensor_msgs::msg::Imu>("sensors/imu", rclcpp::SensorDataQoS());
+		}
+		if (!_fc_fused && !mocap) {
 			_rtk = create_publisher<agi_ros2::msg::Rtk>("sensors/rtk", 10);
-		} else {
+		}
+		if (mocap) {
+			const auto topic = declare_parameter<std::string>("mocap_topic", "/sensors/mocap/pose");
+			_mocap = create_publisher<geometry_msgs::msg::PoseStamped>(topic, rclcpp::SensorDataQoS());
+		}
+		if (_fc_fused) {
 			_fc_status = create_subscription<agi_ros2::msg::FcEstimatorStatus>(
 			        "sensors/fc/estimator_status", 1, [this](agi_ros2::msg::FcEstimatorStatus::ConstSharedPtr status) {
 				        std::lock_guard<std::mutex> lock(_mutex);
 				        _fc_health = *status;
 			        });
 		}
-		_health = create_publisher<agi_ros2::msg::Health>("health", 1);
+		if (_sitl_mavlink) {
+			_config_verified = create_publisher<std_msgs::msg::Bool>("sitl/config_verified", 1);
+		} else {
+			_health = create_publisher<agi_ros2::msg::Health>("health", 1);
+		}
 		_truth = create_publisher<nav_msgs::msg::Odometry>("ground_truth", 1);
 		_clock = create_publisher<rosgraph_msgs::msg::Clock>("/clock", 10);
 		if (!_gz.Subscribe("/clock", &GazeboSensors::onClock, this) ||
-		    !_gz.Subscribe("/model/iris/companion_imu", &GazeboSensors::onImu, this) ||
+		    (_imu && !_gz.Subscribe("/model/iris/companion_imu", &GazeboSensors::onImu, this)) ||
 		    !_gz.Subscribe("/model/iris/odometry", &GazeboSensors::onOdom, this)) {
 			throw std::runtime_error("Gazebo subscription failed");
 		}
 	}
 	~GazeboSensors() override {
 		_gz.Unsubscribe("/clock");
-		_gz.Unsubscribe("/model/iris/companion_imu");
+		if (_imu) _gz.Unsubscribe("/model/iris/companion_imu");
 		_gz.Unsubscribe("/model/iris/odometry");
 	}
 
@@ -69,7 +85,7 @@ private:
 		_clock->publish(c);
 	}
 	void onImu(const gz::msgs::IMU& m) {
-		if (_fc_fused || get_parameter("drop_imu").as_bool()) return;
+		if (get_parameter("drop_imu").as_bool()) return;
 		sensor_msgs::msg::Imu out;
 		out.header.stamp = time(m.header().stamp());
 		out.header.frame_id = "base_link";
@@ -83,6 +99,7 @@ private:
 		_imu->publish(out);
 	}
 	void onOdom(const gz::msgs::Odometry& m) {
+		const auto received = now();
 		std::lock_guard<std::mutex> l(_mutex);
 		const double t = m.header().stamp().sec() + m.header().stamp().nsec() * 1e-9;
 		if (t < _previous) {
@@ -111,6 +128,21 @@ private:
 		truth.twist.twist.angular.y = m.twist().angular().y();
 		truth.twist.twist.angular.z = m.twist().angular().z();
 		_truth->publish(truth);
+		if (_config_verified) {
+			std_msgs::msg::Bool verified;
+			verified.data = get_parameter("config_verified").as_bool();
+			_config_verified->publish(verified);
+		}
+		if (_mocap) {
+			if (!get_parameter("drop_mocap").as_bool()) {
+				geometry_msgs::msg::PoseStamped pose;
+				pose.header.stamp = received;
+				pose.header.frame_id = "world";
+				pose.pose = truth.pose.pose;
+				_mocap->publish(pose);
+			}
+			return;
+		}
 		if (_fc_fused) {
 			// Only simulator health/truth are published here. State comes from the
 			// real SITL estimator through MAVLink, with the same host-time checks.
@@ -123,6 +155,7 @@ private:
 			_last_fix = t;
 			agi_ros2::msg::Rtk out;
 			out.header = truth.header;
+			if (_sitl_mavlink) out.header.stamp = received;
 			const double pn = get_parameter("position_noise").as_double(), vn = get_parameter("velocity_noise").as_double();
 			out.position.x = p.x() + pn * _noise(_random);
 			out.position.y = p.y() + pn * _noise(_random);
@@ -146,7 +179,7 @@ private:
 			if (!get_parameter("drop_rtk").as_bool()) _rtk->publish(_pending.front().second);
 			_pending.pop_front();
 		}
-		publishHealth(truth.header.stamp, t);
+		if (_health) publishHealth(truth.header.stamp, t);
 	}
 	void publishHealth(const builtin_interfaces::msg::Time& stamp, double t) {
 		agi_ros2::msg::Health h;
@@ -170,10 +203,13 @@ private:
 	}
 	rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr _imu;
 	bool _fc_fused{false};
+	bool _sitl_mavlink{false};
 	agi_ros2::msg::FcEstimatorStatus _fc_health;
 	rclcpp::Subscription<agi_ros2::msg::FcEstimatorStatus>::SharedPtr _fc_status;
 	rclcpp::Publisher<agi_ros2::msg::Rtk>::SharedPtr _rtk;
 	rclcpp::Publisher<agi_ros2::msg::Health>::SharedPtr _health;
+	rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr _mocap;
+	rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr _config_verified;
 	rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr _truth;
 	rclcpp::Publisher<rosgraph_msgs::msg::Clock>::SharedPtr _clock;
 	std::mutex _mutex;

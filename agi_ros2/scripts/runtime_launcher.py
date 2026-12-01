@@ -10,12 +10,14 @@ import threading
 import time
 import uuid
 
+SIMULATION_PROFILE = 'agi_ros2/config/simulation.yaml'
+
 COMMANDS = {
     'hardware': {'launch_realtime': ['python3', 'agi_ros2/scripts/launch_realtime.py',
                                    'mode:=hardware', 'shadow_only:=false']},
-    'simulation': {'sitl': ['python3', 'betaflight_sitl/run.py'],
-                   'flight': ['./agi_ros2/scripts/launch.sh'],
-                   'sim_rc': ['ros2', 'run', 'agi_ros2', 'sim_rc.py', '--ros-args', '-p', 'use_sim_time:=false']},
+    'simulation': {'sitl': ['python3', 'betaflight_sitl/run.py', '--runtime-config', SIMULATION_PROFILE],
+                   'flight': ['./agi_ros2/scripts/launch.sh', 'runtime_config:=' + SIMULATION_PROFILE],
+                   'sim_rc': ['ros2', 'run', 'agi_ros2', 'sim_rc.py', '--ros-args', '-p', 'runtime_config:=' + SIMULATION_PROFILE]},
 }
 
 

@@ -160,8 +160,17 @@ inline std::string declareNavigationSource(rclcpp::Node& node, const std::option
 	rcl_interfaces::msg::ParameterDescriptor descriptor;
 	descriptor.read_only = true;
 	source = node.declare_parameter<std::string>("navigation_source", source, descriptor);
-	if (source == "mocap" && mode != "hardware") throw std::invalid_argument("mocap requires hardware mode");
 	return source;
+}
+
+inline bool declareMavlinkReceiver(rclcpp::Node& node, const std::string& mode) {
+	rcl_interfaces::msg::ParameterDescriptor descriptor;
+	descriptor.read_only = true;
+	const bool sitl_mavlink = node.declare_parameter<bool>("sitl_mavlink_receiver", false, descriptor);
+	if (sitl_mavlink && (mode != "sitl" || node.get_parameter("use_sim_time").as_bool())) {
+		throw std::invalid_argument("SITL MAVLink receiver requires mode=sitl and host time");
+	}
+	return mode == "hardware" || sitl_mavlink;
 }
 
 inline agi::hardware::NavigationPolicy declareNavigationPolicy(rclcpp::Node& node, const std::optional<RuntimeConfig>& profile,

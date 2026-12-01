@@ -25,6 +25,13 @@ def wait_for(predicate, timeout=5):
 
 
 class RepositoryRootTests(unittest.TestCase):
+    def test_simulation_entries_share_profile(self):
+        commands = runtime.COMMANDS['simulation']
+        profile = 'agi_ros2/config/simulation.yaml'
+        self.assertEqual(commands['sitl'][-2:], ['--runtime-config', profile])
+        self.assertEqual(commands['flight'][-1], 'runtime_config:=' + profile)
+        self.assertEqual(commands['sim_rc'][-1], 'runtime_config:=' + profile)
+
     def test_source_installed_and_subdirectory_for_both_deployments(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
@@ -376,10 +383,14 @@ def smoke(output):
     import json
     import socket
     import urllib.request
+    import yaml
     from playwright.sync_api import sync_playwright, expect
     if os.environ.get('ROS_LOCALHOST_ONLY') != '1' or not os.environ.get('ROS_DOMAIN_ID'):
         raise RuntimeError('Smoke requires an explicitly isolated ROS_DOMAIN_ID and ROS_LOCALHOST_ONLY=1')
     root = Path(__file__).resolve().parents[2]
+    profile = yaml.safe_load((root / runtime.SIMULATION_PROFILE).read_text())
+    source = profile.get('state', {}).get('source', 'ros_ekf')
+    mavlink_receiver = source != 'fc_fused' and not profile['flight'].get('sitl_delay_test', False)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     with socket.socket() as probe:
@@ -464,13 +475,24 @@ def smoke(output):
             result['running'] = current
             owned_pids = [int(current[name]['pid']) for name in ('sitl', 'flight', 'sim_rc')]
             def receiver():
-                authority = snapshot()['topics'].get('authority', {}).get('data')
+                topics = snapshot()['topics']
+                authority = topics.get('authority', {}).get('data')
                 if not authority: return False
-                assert not authority['armed'] and not authority['auto_switch'] and authority['kill']
+                assert not authority['armed'] and not authority['auto_switch']
+                if mavlink_receiver:
+                    state = topics.get('fused_state', {}).get('data', {})
+                    if not (authority['receiver_valid'] and authority['rc_link'] and
+                            state.get('state_source') == source and state.get('estimator_ready')):
+                        return False
+                    assert not authority['arm_switch'] and not authority['session_id'].startswith('sim_rc:')
+                else:
+                    assert authority['kill']
                 assert authority['manual_aetr'] == [1500,1500,1000,1500]
                 result['authority'] = authority
                 return True
             wait_for(receiver, 15)
+            if mavlink_receiver:
+                expect(page.locator('#navigation')).to_contain_text('本地导航就绪')
             page.reload()
             expect(page.locator('#runtime-mode')).to_have_value('simulation')
             expect(page.locator('#runtime-state')).to_have_text('运行中')

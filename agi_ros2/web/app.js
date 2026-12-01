@@ -272,10 +272,13 @@ function renderTelemetry() {
     fcHealth.version === 1 && !!(fcHealth.flags & 0x80);
   const magFresh = magKnown && !!(fcHealth.flags & 0x08);
   badge('mag-heading', magKnown ? (magFresh ? '磁航向 新鲜' : '磁航向 不新鲜') : '磁航向 未知', magFresh);
+  const localSource = state?.state_source === 'mocap' ? '动捕' : state?.state_source === 'ros_ekf' ? 'ROS EKF' : '';
+  const localReady = !!localSource && fresh('fused_state') && state.initialized && state.estimator_ready && state.navigation_ready;
   // A late browser timer is not evidence of a broken HTTP connection. Keep
   // transport failures separate from delayed rendering and stale ROS topics.
   badge('connection', httpFailure || (!lastHTTP ? 'UI 连接中' : !httpOK ? 'UI 在线 · 更新延迟' :
-    positionFresh() ? 'UI 在线 · 位置更新中' : snapshot?.position ? 'UI 在线 · 位置未连接 / 过期' : 'UI 在线 · 状态已收到，位置无效'), httpOK && positionFresh());
+    positionFresh() ? 'UI 在线 · 位置更新中' : localReady ? 'UI 在线 · 本地状态更新中' :
+    snapshot?.position ? 'UI 在线 · 位置未连接 / 过期' : 'UI 在线 · 状态已收到，位置无效'), httpOK && (positionFresh() || localReady));
   const prefix = topic => fresh(topic) ? '' : '过期 · ';
   const receiverKnown = !!authority && fresh('authority') && authority.receiver_valid;
   badge('authority', authority ? `${prefix('authority')}${receiverKnown
@@ -284,8 +287,9 @@ function renderTelemetry() {
   badge('output', output ? `${prefix('output_status')}输出 ${output.override_active ? '接管中' : '未接管'}` : '输出 未知', !!output && fresh('output_status') && output.transport_healthy);
   badge('navigation', snapshot?.position_source === 'gps_global' ? 'GPS 位置 · 融合导航不可用' :
     !snapshot?.mapping_error && snapshot?.position ? `${prefix('fused_state')}FC 导航 / 原点有效` :
-    '导航未知 · ' + (snapshot?.position_error || snapshot?.mapping_error || '位置无效'), positionFresh());
-  $('navigation').title = snapshot?.mapping_error || '';
+    localSource && fresh('fused_state') ? `${localSource} · ${localReady ? '本地导航就绪' : '本地导航未就绪'}` :
+    '导航未知 · ' + (snapshot?.position_error || snapshot?.mapping_error || '位置无效'), positionFresh() || localReady);
+  $('navigation').title = localSource && fresh('fused_state') ? state.readiness_reason || '' : snapshot?.mapping_error || '';
   badge('battery', health ? `${prefix('health')}电压 ${fmt(health.battery_voltage)} V` : '电压 未知', !!health && num(health.battery_voltage) && fresh('health'));
   const connected = fresh('fused_state') && fresh('computation_status') && httpOK;
   const phase = goal?.pause_active ? ['无在线目标', '减速中', '悬停收敛中', '已暂停，稳定悬停']

@@ -202,25 +202,35 @@ def assemble(context, forced_shadow=False, sensor_only=False, msp_only=False):
     if state_source not in ('ros_ekf', 'fc_fused', 'gnss', 'mocap'):
         raise ValueError('state.source must be ros_ekf, fc_fused, gnss or mocap')
     mocap = state_source == 'mocap'
-    if mode != 'hardware' and state_source in ('gnss', 'mocap'):
-        raise ValueError('gnss and mocap state sources require hardware mode')
+    if mode != 'hardware' and state_source == 'gnss':
+        raise ValueError('gnss state source requires hardware mode')
     fc_fused = state_source == 'fc_fused'
-    if fc_fused and delay_test:
-        raise ValueError('fc_fused uses host time and normal freshness checks, not sitl_delay_test')
+    if delay_test and state_source != 'ros_ekf':
+        raise ValueError('sitl_delay_test requires state.source=ros_ekf')
+    sitl_mavlink = mode == 'sitl' and not (fc_fused or delay_test)
     if mode == 'sitl' and arg('mavlink_enabled'):
-        if boolean(arg('mavlink_enabled')) != fc_fused:
-            raise ValueError('SITL MAVLink is enabled exactly when state.source=fc_fused')
+        if boolean(arg('mavlink_enabled')) != (fc_fused or sitl_mavlink):
+            raise ValueError('SITL MAVLink is required except during sitl_delay_test')
     navigation_source = state_source if fc_fused or mocap else ('rtk' if mode == 'sitl' else 'gnss')
-    common = dict(mode=mode, use_sim_time=mode == 'sitl' and not fc_fused, runtime_config=str(path),
+    common = dict(mode=mode, use_sim_time=delay_test, runtime_config=str(path),
                   controller=controller, navigation_source=navigation_source, sitl_delay_test=delay_test)
+    if sitl_mavlink:
+        common['sitl_mavlink_receiver'] = True
     output = dict(profile['output'])
     mavlink = dict(profile.get('mavlink', {}))
     mavlink['state_source'] = state_source if fc_fused or mocap else 'ros_ekf'
+    if sitl_mavlink:
+        mavlink.setdefault('device', f"tcp://{profile['bridge']['host']}:5762")
+        mavlink.setdefault('imu_rate_hz', 250)
+        mavlink['sitl_mavlink_receiver'] = True
     fusion = dict(profile['fusion'])
     if mocap:
         # All three nodes read the mocap window from state.mocap_observation_delay.
         # A ROS parameter override here would mask that value only for fusion.
         fusion.pop('observation_delay', None)
+        if sitl_mavlink:
+            fusion['mocap_message_type'] = 'pose'
+            fusion['mocap_topic'] = state.get('mocap_topic', '/sensors/mocap/pose')
         if arg('mocap_topic'):
             fusion['mocap_topic'] = arg('mocap_topic')
     navigation = dict(profile.get('navigation', {}))
@@ -267,8 +277,9 @@ def assemble(context, forced_shadow=False, sensor_only=False, msp_only=False):
             raise ValueError('The diagnostic serial device must be specified in hardware.yaml or launch arguments')
         if not sensor_only and not (fc_fused or mocap) and mavlink.get('gps_mode') != 'gnss':
             raise ValueError('The hardware profile requires gps_mode=gnss')
-    elif fc_fused and not str(mavlink.get('device', '')).startswith('tcp://'):
-        raise ValueError('SITL fc_fused requires mavlink.device=tcp://IPv4:port')
+    elif fc_fused or sitl_mavlink:
+        if not str(mavlink.get('device', '')).startswith('tcp://'):
+            raise ValueError('SITL requires mavlink.device=tcp://IPv4:port')
     if not (diagnostic or sensor_only or msp_only):
         checked_model(profile, controller)
         thrust_mapping = checked_thrust_mapping(flight, mode, path, shadow)
@@ -278,10 +289,11 @@ def assemble(context, forced_shadow=False, sensor_only=False, msp_only=False):
 
     processes = []
     if not (sensor_only or msp_only):
-        if mocap:
+        if mocap or sitl_mavlink:
             imu_hz = mavlink.get('imu_rate_hz', 500)
             if imu_hz <= 0:
-                raise ValueError('mocap requires a positive MAVLink IMU rate')
+                raise ValueError('ROS fusion requires a positive MAVLink IMU rate')
+        if mocap:
             # Fit the existing minimum sample count at the requested IMU rate, with room for jitter.
             fusion['imu_initialization_duration'] = max(
                 fusion.get('imu_initialization_duration', 3.0), 1.2 * fusion.get('imu_initialization_samples', 1000) / imu_hz)
@@ -315,8 +327,11 @@ def assemble(context, forced_shadow=False, sensor_only=False, msp_only=False):
             processes.append(node('betaflight_msp_node', {**output, 'mode': 'monitor', 'use_sim_time': False}))
         if not sensor_only and not msp_only:
             processes.append(node('msp_evidence.py', {**evidence, 'runtime_config': str(path), 'use_sim_time': False}))
-    elif fc_fused:
+    elif fc_fused or sitl_mavlink:
         processes.append(node('mavlink_sensor_node', {**mavlink, 'use_sim_time': False}))
+        if sitl_mavlink:
+            processes.append(node('msp_evidence.py', {
+                **evidence, 'runtime_config': str(path), 'use_sim_time': False, 'sitl_mavlink_receiver': True}))
     controller_model = 'ideal_rate_thrust' if controller == 'MPC' else 'geometric_rate_thrust'
     actions = [LogInfo(msg=f'Runtime configuration: {path}; mode={mode}; navigation={navigation_source}; '
                            f'controller={controller}; controller_parameters={controller_parameters}; '
@@ -341,7 +356,7 @@ def assemble(context, forced_shadow=False, sensor_only=False, msp_only=False):
             bag_output = str(bag_root / f'{sequence}_{mode}_{timestamp}')
         Path(bag_output).parent.mkdir(parents=True, exist_ok=True)
         command = ['ros2', 'bag', 'record', '--all', '--include-hidden-topics', '--output', bag_output]
-        if mode == 'sitl' and not fc_fused:
+        if delay_test:
             command.append('--use-sim-time')
         recorder = ExecuteProcess(cmd=command, output='screen')
         actions.append(recorder)

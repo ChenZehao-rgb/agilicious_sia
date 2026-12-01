@@ -12,7 +12,7 @@ import rclpy
 from rclpy.node import Node
 from rcl_interfaces.msg import ParameterDescriptor
 from builtin_interfaces.msg import Time
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 from agi_ros2.msg import FcTelemetry, MspEvent, Authority, Health, OutputStatus, FusedState
 import yaml
 
@@ -209,7 +209,12 @@ class EvidenceNode(Node):
     def __init__(self):
         super().__init__('hardware_evidence')
         if self.get_parameter('use_sim_time').value:
-            raise ValueError('Hardware evidence requires system ROS time')
+            raise ValueError('MAVLink evidence requires system ROS time')
+        self.sitl_mavlink = self.declare_parameter(
+            'sitl_mavlink_receiver', False, ParameterDescriptor(read_only=True)).value
+        self.sitl_verified_steady = math.nan
+        if self.sitl_mavlink:
+            self.create_subscription(Bool, 'sitl/config_verified', self.on_sitl_verified, 1)
         runtime_config = self.declare_parameter('runtime_config', '', ParameterDescriptor(read_only=True)).value
         defaults = dict(aux_low=1875, aux_high=2100, battery_timeout=1.5,
                         geofence_min=[0., 0., 0.], geofence_max=[0., 0., 0.])
@@ -248,6 +253,9 @@ class EvidenceNode(Node):
 
     def on_state(self, message):
         self.fused = message
+
+    def on_sitl_verified(self, message):
+        self.sitl_verified_steady = time.monotonic() if message.data else math.nan
 
     def on_telemetry(self, message):
         clocks = sample_clocks(self)
@@ -294,7 +302,7 @@ class EvidenceNode(Node):
         # This is a newly evaluated summary. Individual source times above and
         # battery_stamp below remain immutable, and snapshot() checks their ages.
         health.header.stamp = stamp(now)
-        health.config_verified = False
+        health.config_verified = self.sitl_mavlink and fresh(steady, self.sitl_verified_steady, .2)
         health.transport_healthy = data['transport_healthy']
         health.battery_stamp = stamp(data['battery_stamp'])
         for key in ('battery_voltage', 'battery_current_a', 'battery_consumed_mah',
@@ -331,6 +339,9 @@ class EvidenceNode(Node):
         health.fc_imu_ready = data['imu_ready']
         health.imu_ready = bool(fused_fresh and health.fc_imu_ready and self.fused.imu_ready)
         health.estimator_ready = bool(fused_fresh and self.fused.estimator_ready)
+        if self.sitl_mavlink:
+            health.imu_calibrated = health.imu_ready
+            health.converged = health.estimator_ready
         health.navigation_ready = bool(fused_fresh and self.fused.navigation_ready and
                                        self.fused.navigation_accuracy_ok and self.fused.accuracy_known and
                                        self.fused.heading_valid and self.fused.clock_aligned)
@@ -344,6 +355,11 @@ class EvidenceNode(Node):
                                            fresh(time.monotonic(), self.fused.fc_state_sample_steady_time, .015) and
                                            fresh(time.monotonic(), self.fused.fc_health_sample_steady_time, .060))
         reasons = [data['reason']]
+        if self.sitl_mavlink:
+            if data['receiver_valid']:
+                reasons[0] = 'MAVLink receiver evidence'
+            if not health.config_verified:
+                reasons.append('SITL configuration verification unavailable')
         if health.state_source != 'fc_fused' and not health.imu_ready:
             reasons.append('IMU startup checks or FC sensor status not ready')
         if not health.estimator_ready or not health.navigation_ready:
@@ -358,7 +374,7 @@ class EvidenceNode(Node):
         if not math.isfinite(health.battery_voltage):
             reasons.append('Battery unavailable/stale')
         if not health.msp_healthy:
-            reasons.append('MSP output unavailable/unhealthy')
+            reasons.append('SITL UDP output unavailable/unhealthy' if self.sitl_mavlink else 'MSP output unavailable/unhealthy')
         health.reason = '; '.join(reasons)
         self.health_pub.publish(health)
         self.status_pub.publish(String(data=json.dumps(dict(reasons=reasons, session=self.decoder.session,

@@ -63,8 +63,7 @@ class LaunchTest(unittest.TestCase):
         self.assertAlmostEqual(gnss['state_fusion_node']['navigation_heading_nis_threshold'], 10.82757, places=5)
         self.assertIn('fc_state_adapter_node', self.nodes('sitl', 'fc_fused'))
         self.assertIn('state_fusion_node', self.nodes('sitl', 'ros_ekf'))
-        with self.assertRaises(ValueError):
-            self.nodes('sitl', 'mocap')
+        self.assertIn('state_fusion_node', self.nodes('sitl', 'mocap'))
         with self.assertRaises(ValueError):
             self.nodes('hardware', 'mocap', bench_fixed_gps='true')
 

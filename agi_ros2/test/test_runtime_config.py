@@ -89,8 +89,8 @@ class RuntimeProfiles(unittest.TestCase):
         self.assertFalse(profile['flight']['sitl_delay_test'])
         self.assertEqual({p.name for p in path.parent.glob('*.yaml')}, {'simulation.yaml', 'hardware.yaml'})
 
-    def test_simulation_remains_three_independent_core_nodes(self):
-        nodes = self.actions()
+    def test_delay_experiment_remains_three_independent_core_nodes(self):
+        nodes = self.actions(sitl_delay_test='true')
         self.assertEqual(set(nodes), {'state_fusion_node', 'control_node', 'command_output_node'})
         for parameters in nodes.values():
             self.assertTrue(parameters['use_sim_time'])
@@ -395,7 +395,7 @@ class RuntimeProfiles(unittest.TestCase):
                 runtime.checked_thrust_mapping(flight, 'hardware', path, True)
 
     def test_conflicting_modes_or_legacy_configuration_rejected(self):
-        for values in ({'shadow_only': 'true'}, {'diagnostic_only': 'true'}, {'mavlink_enabled': 'true'},
+        for values in ({'shadow_only': 'true'}, {'diagnostic_only': 'true'}, {'mavlink_enabled': 'false'},
                        {'mode': 'hardware', 'sitl_delay_test': 'true'}, {'params_dir': '/tmp/old_params'}):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 self.actions(**values)

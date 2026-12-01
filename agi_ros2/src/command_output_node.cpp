@@ -54,9 +54,10 @@ CommandOutputNode::CommandOutputNode()
 	_shadow_only = declare_parameter<bool>("shadow_only", profile ? profile->section("flight")["shadow_only"].as<bool>() : false,
 	                                       shadow_descriptor);
 	const auto policy = _navigation_policy;
-	_latched_receiver = _mode == "hardware" || policy == agi::hardware::NavigationPolicy::FcFused;
+	_mavlink_receiver = declareMavlinkReceiver(*this, _mode);
+	_latched_receiver = _mavlink_receiver || policy == agi::hardware::NavigationPolicy::FcFused;
 	const auto receiver_policy =
-	        _mode == "hardware" ? agi::hardware::ReceiverPolicy::MavlinkSwitches
+	        _mavlink_receiver ? agi::hardware::ReceiverPolicy::MavlinkSwitches
 	        : _latched_receiver ? agi::hardware::ReceiverPolicy::LatchedSwitches : agi::hardware::ReceiverPolicy::FreshSamples;
 	_gate = std::make_unique<SafetyGate>(policy, _observation_delay, receiver_policy);
 	if (_shadow_only && _mode != "hardware") throw std::invalid_argument("shadow_only requires hardware mode");
@@ -64,7 +65,7 @@ CommandOutputNode::CommandOutputNode()
 		throw std::invalid_argument("mode must be sitl or hardware");
 	}
 	if (_latched_receiver && get_parameter("use_sim_time").as_bool()) {
-		throw std::invalid_argument("Hardware/FC state requires use_sim_time=false");
+		throw std::invalid_argument("MAVLink receiver or FC state requires use_sim_time=false");
 	}
 	_simulation_time = _mode == "sitl" && get_parameter("use_sim_time").as_bool();
 	const bool delay_test = declare_parameter<bool>(
@@ -188,7 +189,7 @@ CommandOutputNode::CommandOutputNode()
 	_authority_sub = create_subscription<msg::Authority>("authority", 1, [this](msg::Authority::ConstSharedPtr message) {
 		_authority_session_changed = _latched_receiver && _authority.session_id != message->session_id;
 		const bool revoke = _authority_session_changed || (_latched_receiver && !message->receiver_valid) || message->kill ||
-		                    !message->armed || (_mode == "hardware" && !message->arm_switch) ||
+		                    !message->armed || (_mavlink_receiver && !message->arm_switch) ||
 		                    message->auto_switch != _authority.auto_switch || !message->rc_link;
 		_authority = *message;
 		_authority_receive_time = monotonicSeconds();
@@ -196,6 +197,16 @@ CommandOutputNode::CommandOutputNode()
 			processOutput();
 		}
 	});
+	if (_mode == "sitl" && _mavlink_receiver) {
+		_sitl_receiver_sub = create_subscription<msg::Authority>(
+		        "sitl/receiver_input", 1, [this](msg::Authority::ConstSharedPtr message) {
+			        _sitl_receiver = *message;
+			        if (_override_active &&
+			            (message->kill || !message->rc_link || !message->arm_switch || !message->auto_switch)) {
+				        processOutput();
+			        }
+		        });
+	}
 	if (policy == NavigationPolicy::FcFused || policy == NavigationPolicy::Mocap) {
 		_fused_state_sub = create_subscription<msg::FusedState>(
 		        "fused_state", 1, std::bind(&CommandOutputNode::onFusedState, this, std::placeholders::_1));
@@ -237,8 +248,7 @@ CommandOutputNode::~CommandOutputNode() {
 		sendUdp(kIdleChannels, false);
 		close(_socket_fd);
 	}
-	// MSP destruction only closes the serial port. Never write ARM/AUX or an
-	// invented replacement throttle to physical hardware on shutdown.
+	// Closing MSP lets the firmware's override lease expire.
 }
 
 void CommandOutputNode::loadThrustTable(const std::string& filename) {
@@ -407,6 +417,13 @@ void CommandOutputNode::processOutput(bool new_command) {
 	if (!_latched_receiver) receiver.now = ros_time;
 	const bool rc_fresh = !SafetyGate::receiverFailure(
 	        receiver, _latched_receiver ? agi::hardware::ReceiverPolicy::LatchedSwitches : agi::hardware::ReceiverPolicy::FreshSamples);
+	const bool sitl_mavlink = _mode == "sitl" && _mavlink_receiver;
+	const bool sitl_input_fresh =
+	        sitl_mavlink && _sitl_receiver.receiver_valid && _sitl_receiver.rc_link && _sitl_receiver.clock_id == _clock_id &&
+	        SafetyGate::fresh(wall, _sitl_receiver.rc_request_steady_time, .100);
+	const bool sitl_manual = sitl_input_fresh && !_sitl_receiver.kill;
+	const bool sitl_arm = sitl_manual && _sitl_receiver.arm_switch;
+	const bool sitl_auto = sitl_manual && _sitl_receiver.auto_switch;
 	const bool health_fresh = timely(wall, _health_receive_time, _simulation_time ? kSitlWallTimeout : 0.2) &&
 	                          timely(ros_time, stampSeconds(_health.header.stamp), 0.2);
 	// New authority can revoke old commands immediately, but never authorize a
@@ -417,7 +434,8 @@ void CommandOutputNode::processOutput(bool new_command) {
 	// that pair without consuming the healthy low edge. Never defer a revocation
 	// while output is active, and never extend the command's original deadline.
 	if (command_fresh && !authority_matches && !_override_active && rc_fresh && _authority.armed &&
-	    (_mode != "hardware" || _authority.arm_switch) && !_authority.kill) {
+	    (!_mavlink_receiver || _authority.arm_switch) && !_authority.kill &&
+	    (!sitl_mavlink || (sitl_arm && sitl_auto == _authority.auto_switch))) {
 		publishStatus();
 		return;
 	}
@@ -436,9 +454,15 @@ void CommandOutputNode::processOutput(bool new_command) {
 	const bool battery_valid = _mode != "hardware" || (std::isfinite(_health.battery_voltage) && _health.battery_voltage > 0);
 	evidence.command_valid = evidence.command_valid && command_fresh && authority_matches && battery_valid &&
 	                         (!_authority.auto_switch || _command.permit_override);
+	if (sitl_mavlink) {
+		evidence.kill = evidence.kill || !sitl_manual;
+		evidence.arm_switch = evidence.arm_switch && sitl_arm;
+		evidence.command_valid = evidence.command_valid && (!_authority.auto_switch || sitl_auto);
+	}
 	// Health freshness is a single interlock for all fields below.
 	evidence.msp_healthy = evidence.msp_healthy && _transport_healthy && health_fresh && _health.transport_healthy;
 	evidence.config_verified = evidence.config_verified && _health.config_verified;
+	evidence.msp_healthy = evidence.msp_healthy && (_mode == "hardware" || !_mavlink_receiver || evidence.config_verified);
 	evidence.geofence_ok = evidence.geofence_ok && (_mode == "hardware" || _health.geofence_ok);
 	evidence.thrust_calibrated = evidence.thrust_calibrated && _health.thrust_calibrated;
 	evidence.thrust_mapping_ready =
@@ -504,12 +528,17 @@ void CommandOutputNode::processOutput(bool new_command) {
 			}
 			active = false;
 		}
-	} else {
-		if (!active && rc_fresh && !_authority.kill && !_authority.auto_switch) {
-			channels = _authority.manual_aetr;
+	} else if (!sitl_mavlink || sitl_input_fresh) {
+		bool arm = sitl_arm;
+		if (sitl_mavlink) {
+			// Forward receiver switches while MAVLink confirms them. On AUTO
+			// revocation, the simulator returns to the pilot's current sticks.
+			if (!active && sitl_manual) channels = _sitl_receiver.manual_aetr;
+		} else {
+			if (!active && rc_fresh && !_authority.kill && !_authority.auto_switch) channels = _authority.manual_aetr;
+			arm = rc_fresh && !_authority.kill && _authority.armed && (!_authority.auto_switch || active);
 		}
-		const bool armed = rc_fresh && !_authority.kill && _authority.armed && (!_authority.auto_switch || active);
-		if (!sendUdp(channels, armed)) {
+		if (!sendUdp(channels, arm, sitl_auto)) {
 			if (_transport_healthy) {
 				reportFault("UDP send failed");
 			}
@@ -525,11 +554,12 @@ void CommandOutputNode::processOutput(bool new_command) {
 		// A successful gate check can still be followed by a failed write.
 		_reason = _last_fault;
 	} else if (!rc_fresh) {
-		_reason = (_mode == "hardware" ? "Receiver evidence unavailable or FC/link fault"
-		                               : "RC timeout/link unavailable: SITL disarms") +
+		const auto* reason =
+		        _mavlink_receiver ? "Receiver evidence unavailable or FC/link fault" : "RC timeout/link unavailable: SITL disarms";
+		_reason = reason +
 		          std::string(" ages=") + std::to_string(wall - _authority_receive_time) + "," +
 		          std::to_string(ros_time - stampSeconds(_authority.header.stamp));
-	} else if (_authority.kill || !_authority.armed || (_mode == "hardware" && !_authority.arm_switch)) {
+	} else if (_authority.kill || !_authority.armed || (_mavlink_receiver && !_authority.arm_switch)) {
 		_reason = "Receiver KILL, ARM request low or FC disarmed";
 	} else if (_authority.auto_switch) {
 		_reason = "AUTO rejected: " + _gate->reason();
@@ -607,7 +637,7 @@ void CommandOutputNode::publishStatus() {
 	_status_pub->publish(status);
 }
 
-bool CommandOutputNode::sendUdp(const std::array<uint16_t, 4>& channels, bool armed) {
+bool CommandOutputNode::sendUdp(const std::array<uint16_t, 4>& channels, bool arm, bool auto_switch) {
 	std::array<uint8_t, 40> bytes{};
 	const double time = monotonicSeconds();
 	uint64_t bits;
@@ -618,7 +648,7 @@ bool CommandOutputNode::sendUdp(const std::array<uint16_t, 4>& channels, bool ar
 	}
 	for (int i = 0; i < 16; ++i) {
 		uint16_t value = i < 4 ? channels[i] : 1000;
-		if (i == 4 && armed) {
+		if ((i == 4 && arm) || (i == 7 && auto_switch)) {
 			value = 2000;
 		}
 		if (value < 1000 || value > 2000) {

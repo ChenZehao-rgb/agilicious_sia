@@ -10,7 +10,10 @@ world_origin:
   longitude: 123.4411319
 state:
   # Real Betaflight SITL estimator over its TCP UART; ROS performs no state estimation.
-  source: fc_fused
+  source: mocap
+  # For state.source=mocap, Gazebo supplies PoseStamped in world.
+  mocap_topic: /sensors/mocap/pose
+  mocap_observation_delay: 0.05
   # Delay the ENU horizontal velocity only, in whole milliseconds. 0 disables it.
   sitl_xy_velocity_delay_ms: 200
 mavlink:
@@ -121,7 +124,7 @@ bridge:
   d_yaw: 0
   f_yaw: 6
 fusion:
-  # Used only when state.source=ros_ekf.
+  # Used by ros_ekf and mocap. The covariance limits apply to mocap.
   imu_acceleration_variance: 0.1
   imu_angular_velocity_variance: 0.0001
   ekf_process_position_variance: [1.0e-6, 1.0e-6, 1.0e-6]
@@ -144,8 +147,8 @@ fusion:
   imu_initialization_max_speed: 0.3
   navigation_ready_updates: 30
   navigation_nis_threshold: 24.322
-  max_horizontal_position_stddev: 0.0
-  max_vertical_position_stddev: 0.0
-  max_velocity_stddev: 0.0
-  max_heading_stddev: 0.0
+  max_horizontal_position_stddev: 1.0
+  max_vertical_position_stddev: 1.0
+  max_velocity_stddev: 0.3
+  max_heading_stddev: 0.1
 output: {}

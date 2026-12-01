@@ -16,9 +16,12 @@ import math
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import shlex
+import struct
 import subprocess
+import threading
 import time
 
 import rclpy
@@ -26,7 +29,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, DurabilityPolicy
 from rcl_interfaces.srv import SetParameters
 from agi_ros2.msg import (NavigationOrigin, FcEstimatedState, FcEstimatorStatus, Authority,
-                          ComputationStatus, ControlCommand, FusedState, OutputStatus, GoalStatus)
+                          ComputationStatus, ControlCommand, FcTelemetry, FusedState, OutputStatus, GoalStatus)
 from nav_msgs.msg import Odometry
 
 
@@ -50,11 +53,21 @@ def angle_error(a, b):
     return math.atan2(math.sin(a-b), math.cos(a-b))
 
 
+def capture_udp(listener, traffic, stop):
+    while not stop.is_set():
+        if select.select([listener], [], [], .1)[0]:
+            packet, source = listener.recvfrom(256)
+            traffic.append((source, packet))
+            listener.sendto(packet, ('127.0.0.1', 9004))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--state-source', choices=['ros_ekf', 'fc_fused'], default='ros_ekf')
+    parser.add_argument('--betaloop-home', type=Path, help='Betaloop directory with the paired SITL ELF in config.txt')
+    parser.add_argument('--state-source', choices=['ros_ekf', 'fc_fused', 'mocap'], default='ros_ekf')
     parser.add_argument('--yaw-chain', action='store_true')
+    parser.add_argument('--hover-seconds', type=int, default=1, help='Required stable AUTO hover before the first goal')
     parser.add_argument('--geographic', action='store_true', help='Two WGS84/MSL goals from the actual FC origin')
     parser.add_argument('--map-ui', action='store_true', help='Send geographic goals through the local UI HTTP server')
     parser.add_argument('--pause-hover', action='store_true', help='Browser goal/pause clicks in translation and yaw; requires Playwright/Chrome')
@@ -88,12 +101,20 @@ def main():
     config = (ROOT / 'agi_ros2/config/simulation.yaml').read_text()
     config, count = re.subn(r'(?m)^  trajectory:.*$', "  trajectory: ''", config)
     assert count == 1
-    # Preserve this ROS EKF/truth-time regression when the default profile selects FC state.
-    config = re.sub(r"(?m)^  source: (fc_fused|ros_ekf)$", "  source: " + args.state_source, config)
+    config = re.sub(r"(?m)^  source: (fc_fused|ros_ekf|mocap)$", "  source: " + args.state_source, config)
+    traffic = []
+    udp_listener = udp_thread = None
+    stop_capture = threading.Event()
+    if not fc_state:
+        udp_listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp_listener.bind(('127.0.0.1', 0))
+        port = udp_listener.getsockname()[1]
+        config, count = re.subn(r'(?m)^  port: 9004$', f'  port: {port}', config)
+        assert count == 1
     runtime = out / 'simulation.yaml'
     runtime.write_text(config)
     rclpy.init()
-    node = rclpy.create_node('online_goal_validation', parameter_overrides=[Parameter('use_sim_time', value=not fc_state)])
+    node = rclpy.create_node('online_goal_validation')
     latest, rows, events, processes, streams, subscriptions = {}, {}, [], [], [], []
     result = {'passed': False, 'state_source': args.state_source, 'yaw_chain': args.yaw_chain,
               'geographic': args.geographic, 'map_ui': args.map_ui, 'pause_hover': args.pause_hover, 'runtime_config': str(runtime), 'goals': [], 'yaw_pulses': []}
@@ -121,6 +142,8 @@ def main():
                 row[key] = getattr(msg, key)
             row['active_enu'] = xyz(msg.active_enu)
             row['active_route_count'] = len(msg.active_route_enu)
+        elif topic == 'sensors/fc/telemetry':
+            row.update(channels=[int(value) for value in msg.channels], base_mode=msg.base_mode, clock_aligned=msg.clock_aligned)
         elif topic.startswith('sensors/fc/'):
             row.update(fc_time_usec=msg.fc_time_usec, valid=msg.valid)
         elif topic in ('reference', 'ground_truth'):
@@ -160,6 +183,11 @@ def main():
         subscriptions.append(node.create_subscription(cls, topic, lambda m, t=topic: receive(t, m), qos))
 
     client = node.create_client(SetParameters, '/sim_rc/set_parameters')
+    gazebo_client = node.create_client(SetParameters, '/gazebo_sensors/set_parameters')
+    if not fc_state:
+        topic = 'sensors/fc/telemetry'
+        rows[topic] = []
+        subscriptions.append(node.create_subscription(FcTelemetry, topic, lambda m, t=topic: receive(t, m), qos_profile_sensor_data))
 
     def spin():
         rclpy.spin_once(node, timeout_sec=.002)
@@ -186,9 +214,9 @@ def main():
         end = sim_time() + seconds
         wait_for(lambda: sim_time() >= end, max(20, seconds*5), 'delay')
 
-    def param(name, value):
+    def param(name, value, service=client):
         request = SetParameters.Request(parameters=[Parameter(name, value=value).to_parameter_msg()])
-        future = client.call_async(request)
+        future = service.call_async(request)
         wait_for(future.done, 10, 'set ' + name)
         assert all(r.successful for r in future.result().results), future.result()
         event('parameter', name=name, value=value)
@@ -227,16 +255,25 @@ def main():
         wait_for(check, timeout, 'stable hover')
 
     try:
+        simulator = ['python3', 'betaflight_sitl/run.py', '--no-gazebo', '--no-build', '--runtime-config', str(runtime),
+                     '--duration', '900' if args.multi_route else '420']
+        if args.betaloop_home:
+            simulator += ['--betaloop-home', str(args.betaloop_home.resolve())]
         commands = [
-            ('sim', ['python3', 'betaflight_sitl/run.py', '--no-gazebo', '--no-build',
-                     '--runtime-config', str(runtime), '--duration', '900' if args.multi_route else '420']),
+            ('sim', simulator),
             ('flight', ['./agi_ros2/scripts/launch.sh', 'runtime_config:=' + str(runtime),
                         'bag_output:=' + str(out / 'bag')]),
-            ('sim_rc', ['ros2', 'run', 'agi_ros2', 'sim_rc.py', '--ros-args', '-p', 'use_sim_time:=' + str(not fc_state).lower()])]
+            ('sim_rc', ['ros2', 'run', 'agi_ros2', 'sim_rc.py', '--ros-args',
+                        '-p', 'runtime_config:=' + str(runtime)])]
         if args.map_ui:
             commands += [('relay', ['ros2', 'run', 'agi_ros2', 'ground_station_telemetry.py']),
                          ('map_ui', ['ros2', 'run', 'agi_ros2', 'map_ui.py', '--port', str(ui_port)])]
         for name, command in commands:
+            if name == 'flight' and not fc_state:
+                wait_for(lambda: 'Betaflight SITL is ready' in (out / 'sim.log').read_text(errors='replace'),
+                         60, 'Betaflight serial ports ready')
+                udp_thread = threading.Thread(target=capture_udp, args=(udp_listener, traffic, stop_capture), daemon=True)
+                udp_thread.start()
             event('launch', name=name, command=command)
             stream = (out / (name + '.log')).open('w')
             streams.append(stream)
@@ -246,14 +283,22 @@ def main():
         param('kill', False)
         wait_for(lambda: 'ground_truth' in latest, 60, 'Gazebo started')
         delay(10)
-        if fc_state:
-            # FC horizontal fusion becomes valid after arming.
-            param('armed', True)
+        if not fc_state:
+            wait_for(lambda: 'fused_state' in latest and latest['fused_state'].estimator_ready,
+                     30, 'disarmed ROS EKF initialization')
+            wait_for(lambda: 'authority' in latest and latest['authority'].receiver_valid and not latest['authority'].armed,
+                     5, 'disarmed MAVLink receiver evidence')
+            assert node.count_publishers('authority') == 1
+            assert node.count_publishers('sensors/imu') == 1
+            assert node.count_publishers('msp/events') == 0
+            assert traffic and struct.unpack('<d16H', traffic[-1][1])[1:9] == (1500, 1500, 1000, 1500, 1000, 1000, 1000, 1000)
+        param('armed', True)
+        if not fc_state:
+            wait_for(lambda: latest['sensors/fc/telemetry'].channels[4] == 2000 and
+                     latest['sensors/fc/telemetry'].base_mode & 128, 5, 'MAVLink confirms ARM switch and FC armed')
         wait_for(lambda: 'computation_status' in latest and latest['computation_status'].warm_cycles == 50,
                  90, 'AUTO_STANDBY warmup')
         event('warm_ready')
-        if not fc_state:
-            param('armed', True)
         delay(2)
         param('throttle', 1420)
         wait_for(lambda: latest['fused_state'].position.z >= 2., 40, 'manual takeoff')
@@ -280,7 +325,13 @@ def main():
         wait_for(active, 5, 'AUTO capture')
         event('auto_active', position=xyz(latest['fused_state'].position))
         auto_start = time.monotonic()
-        stable_window(None, 30 if args.yaw_chain else 1, 75, require_active=True)
+        hover_seconds = max(args.hover_seconds, 30 if args.yaw_chain else 1)
+        stable_window(None, hover_seconds, hover_seconds + 60, require_active=True)
+        hover_reference = xyz(latest['reference'].pose.pose.position)
+        if not fc_state:
+            samples = [row for row in rows['ground_truth'] if row['wall'] >= auto_start + 1]
+            result['hover_truth_max_error_m'] = max(norm(a-b for a,b in zip(row['position'], hover_reference)) for row in samples)
+            assert result['hover_truth_max_error_m'] <= .2
         wait_for(lambda: latest['computation_status'].hover_stable, 5, 'initial AUTO hover feedback')
         if args.map_ui:
             def initial_hover_visible():
@@ -633,9 +684,33 @@ def main():
                 assert len(samples) > 2
                 result['fc_stream_rates_hz'][topic] = (len(samples)-1)*1e6/(samples[-1]['fc_time_usec']-samples[0]['fc_time_usec'])
             result['fc_state_age_max'] = max(x['state_age'] for x in active_rows)
+        if args.state_source == 'mocap':
+            # Keep the physical AUTO request high during dropout and recovery.
+            param('drop_mocap', True, gazebo_client)
+            wait_for(lambda: not latest['fused_state'].navigation_ready and not latest['output_status'].override_active,
+                     3, 'mocap dropout revokes AUTO output')
+            wait_for(lambda: latest['sensors/fc/telemetry'].channels[3] == 1420,
+                     .2, 'UDP hands control back to the manual throttle')
+            param('drop_mocap', False, gazebo_client)
+            wait_for(lambda: latest['fused_state'].navigation_ready, 5, 'mocap recovers')
+            delay(.2)
+            assert latest['authority'].auto_switch and not latest['output_status'].override_active
+            assert struct.unpack('<d16H', traffic[-1][1])[1:9] == (1500, 1500, 1420, 1500, 2000, 1000, 1000, 2000)
+            param('auto_switch', False)
+            wait_for(lambda: not latest['authority'].auto_switch and latest['computation_status'].warm_cycles == 50,
+                     5, 'fresh AUTO low and warmup')
+            param('auto_switch', True)
+            wait_for(active, 5, 'new AUTO edge after mocap recovery')
+            event('mocap_recovery_verified')
         param('kill', True)
         wait_for(lambda: not latest['output_status'].override_active, 5, 'KILL output revoked')
         wait_for(lambda: not latest['goal_status'].active_valid, 3, 'goal cleared on KILL')
+        if not fc_state:
+            wait_for(lambda: not latest['authority'].armed and not latest['authority'].arm_switch and
+                     not latest['authority'].auto_switch, 5, 'MAVLink confirms FC disarmed after KILL')
+            assert {source for source, _ in traffic} == {traffic[0][0]}, 'More than one UDP sender'
+            assert all(len(packet) == 40 for _, packet in traffic), 'Invalid UDP RC frame length'
+            result['udp_rc_frames'] = len(traffic)
         event('kill_verified')
         result['passed'] = True
     except Exception as exc:
@@ -658,6 +733,12 @@ def main():
                     proc.wait(timeout=10)
         for stream in streams:
             stream.close()
+        if udp_listener is not None:
+            stop_capture.set()
+            if udp_thread is not None:
+                udp_thread.join()
+            udp_listener.close()
+            (out / 'udp_rc_frames.bin').write_bytes(b''.join(packet for _, packet in traffic))
         for topic, data in rows.items():
             if data:
                 with (out / (topic.replace('/', '_') + '.csv')).open('w') as stream:
