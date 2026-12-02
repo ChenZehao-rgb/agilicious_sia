@@ -155,7 +155,7 @@ HTTP 超时显示结果未确认，不自动重发。刷新/关闭网页、退�
 | runtime_mode | 本机实际启动命令与顺序 |
 | --- | --- |
 | hardware（默认） | `python3 agi_ros2/scripts/launch_realtime.py mode:=hardware shadow_only:=false` |
-| simulation | `run.py --runtime-config` → 本次日志出现 `Betaflight SITL is ready` 且进程存活 → `launch.sh runtime_config:=` → `sim_rc.py --ros-args -p runtime_config:=`。三个入口共用仓库的 `agi_ros2/config/simulation.yaml`。 |
+| simulation | `run.py --runtime-config` → 本次日志出现 `Betaflight SITL is ready` 且进程存活 → `launch_realtime.py --normal mode:=sitl shadow_only:=false runtime_config:=` → `sim_rc.py --ros-args -p runtime_config:=`。三个入口共用仓库的 `agi_ros2/config/simulation.yaml`。 |
 
 `runtime_mode` 仅 hardware/simulation，启动时只读。自动定位依次检查当前工作目录及其父目录、
 实际加载的 runtime_launcher.py（源码或安装副本）所在目录及其父目录；以 agi_ros2/package.xml
@@ -166,12 +166,12 @@ HTTP 超时显示结果未确认，不自动重发。刷新/关闭网页、退�
 状态 summary 的 repo_root 返回实际采用路径。若 install 被单独搬出仓库，需先 cd 到实际源码根目录；
 source 安装环境只选择 ROS 包，本身不改变终端目录。更新后须重启监听服务加载代码（会清理其拥有的控制链）。
 systemd 仍填写实际 WorkingDirectory，模板内的相对 source 也依赖此设置。后台继承监听进程环境，并 source `/opt/ros/$ROS_DISTRO/setup.bash` 和
-`install/agi_ros2/local_setup.bash` 给子进程（未设 ROS_DISTRO 时与 launch.sh 一样优先 jazzy，否则 humble）。
+`install/agi_ros2/local_setup.bash` 给子进程（未设 ROS_DISTRO 时与启动脚本一样优先 jazzy，否则 humble）。
 环境 source 单独限时 15 s；构建和 SITL 就绪不设短总超时，使用 run.py 原阶段退出/超时，页面显示最近阶段。
 首次编译可能较久。SITL 日志写文件而非 PIPE，不会因管道无人读取阻塞构建。
 
 **实机参数尚未确认：** 当前 hardware.yaml 为 `state.source: fc_fused`、`bench_fixed_gps: false`。
-用户提及的 `bench_fixed_gps:=true` 与 fc_fused 冲突，runtime_launch.py 会拒绝；本轮没有加入该参数、
+用户提及的 `bench_fixed_gps:=true` 与 fc_fused 冲突，flight.launch.py 会拒绝；本轮没有加入该参数、
 没有切换定位链，严格执行上表固定命令。如果配置被改成冲突组合，错误随入口退出回传 UI。
 硬件“启动中”持续到 launch_realtime 报告四个节点 FIFO 配置；“运行中”仍只表示入口进程存活，
 不代表传感器/导航就绪、ARM/AUTO 已开启或输出已接管。sudo、节点检查失败均保留实际退出原因。
@@ -459,7 +459,7 @@ CM5 不需要 Gazebo 适配器，构建使用 `-DAGI_ROS2_GAZEBO=OFF`；仍复�
 # 终端 1：Gazebo、Betaflight SITL、传感器适配器
 python3 betaflight_sitl/run.py
 # 终端 2：现有控制链
-./agi_ros2/scripts/launch.sh mode:=sitl
+python3 agi_ros2/scripts/launch_realtime.py --normal mode:=sitl
 # 终端 3：模拟接收机，FC 路径使用主机时间
 ros2 run agi_ros2 sim_rc.py --ros-args -p use_sim_time:=false
 ```
@@ -553,7 +553,7 @@ ros2 run agi_ros2 map_ui.py
 GPS fix=1、armed=0、XY fusion=0、XY valid=0；地面转发的原点 `xy_valid=false`，
 且没有 `/ground_station/authority` 消息。这说明当次缺少有效模拟接收机授权输入，
 地面转发本身已有数据。按上文启动独立 `sim_rc.py`，再按 README 的仿真操纵流程运行；
-仅启动 `run.py`、`launch.sh` 和地图，不会自动启动接收机或解锁。
+仅启动 `run.py`、`launch_realtime.py --normal` 和地图，不会自动启动接收机或解锁。
 这条解释不是要求实机为查看地图而解锁，也没有改变控制有效性判据。
 
 ### 仿真世界的地理位置

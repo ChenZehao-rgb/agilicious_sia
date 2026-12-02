@@ -11,7 +11,7 @@ MAVLink 接入 IMU、普通 GPS 和独立绝对气压。它运行本地坐标转
 
 先构建并 source，填写 [hardware.yaml](config/hardware.yaml) 的两条 UART 和真实机体模型。
 模型、rate、精度与围栏的零值表示尚未配置；shadow 同样拒绝不完整的机体模型。
-模型未知时先运行 `./agi_ros2/scripts/launch.sh mode:=hardware diagnostic_only:=true`，
+模型未知时先运行 `python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware diagnostic_only:=true`，
 读取传感器与 MSP 而不构造 MPC。无需创建单独参数目录。
 
 ```bash
@@ -257,7 +257,7 @@ X/Y 范围仍约 1.717/1.927 m；初始化后 30 s 起的垂直速度 RMS 从 0.
 首次运行保持默认 shadow：
 
 ```bash
-./agi_ros2/scripts/launch.sh mode:=hardware
+python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware
 ros2 topic hz /sensors/baro/pressure
 ros2 topic echo /fusion/baro/status
 ```

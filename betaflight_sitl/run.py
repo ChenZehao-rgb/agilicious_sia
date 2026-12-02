@@ -995,7 +995,7 @@ def main() -> int:
             controller_cmd += ['-p', 'sitl_mavlink_receiver:=true']
         if state_source == 'mocap':
             controller_cmd += ['-p', 'mocap_topic:=' + profile['state'].get('mocap_topic', '/sensors/mocap/pose')]
-        log("start flight in another terminal: " + shlex.join(["./agi_ros2/scripts/launch.sh", *flight_arguments]))
+        log("start flight in another terminal: " + shlex.join(["python3", "agi_ros2/scripts/launch_realtime.py", "--normal", *flight_arguments]))
         log("start simulated receiver in another terminal: " + shlex.join([
             'ros2', 'run', 'agi_ros2', 'sim_rc.py', '--ros-args',
             '-p', 'use_sim_time:=' + str(delay_test).lower(), '-p', 'runtime_config:=' + str(bridge_config)]))

@@ -8,7 +8,7 @@
 本次实现与旧审阅的主要差异：
 
 - 新标准入口只有 [simulation.yaml](config/simulation.yaml) 与 [hardware.yaml](config/hardware.yaml) 两份完整配置；
-  [统一 launch 组装](/home/sia/agilicious_internal-main/agi_ros2/launch/runtime_launch.py:135)
+  [统一 launch 组装](/home/sia/agilicious_internal-main/agi_ros2/launch/flight.launch.py:167)
   区分仿真三节点、硬件六节点与不依赖机体模型的只读 diagnostic。默认空轨迹，SITL 延迟实验默认关闭，硬件默认 shadow。
 - [RuntimeConfig](/home/sia/agilicious_internal-main/agi_ros2/include/agi_ros2/runtime_config.h:22)
   直接加载内嵌 Pilot/机体/MPC/bridge；硬件零占位不替换为 Iris，机体缺项聚合报错。
@@ -61,7 +61,7 @@ MSP 证据节点会将缺失/过期电池数据置为不可用，health 心跳�
 每个核心进程启动时从原始 profile 读取一次；没有生成临时 YAML 或增加第三份运行配置。
 控制和输出使用同一个启动选择，切换必须重启并重新进行健康预热和实体 AUTO low→high。
 
-当前选择链：[runtime_launch.selected_controller](/home/sia/agilicious_internal-main/agi_ros2/launch/runtime_launch.py:57)
+当前选择链：[selected_controller](/home/sia/agilicious_internal-main/agi_ros2/launch/flight.launch.py:58)
 → 核心节点只读 `controller` 参数 →
 [RuntimeConfig](/home/sia/agilicious_internal-main/agi_ros2/include/agi_ros2/runtime_config.h:26)
 → `PilotParams::load` → `PipelineConfig::load` → `ModuleConfig::loadIfUndefined`。
@@ -104,9 +104,9 @@ ROS2 路径禁止开启依赖 RPM 的 drag_compensation。当前 rates 命令没
 
 **当前入口与六节点信号流（2026-09-22，实现后）。**
 
-`launch.sh` 调用源码 `flight.launch.py`；`ros2 launch agi_ros2 flight.launch.py` 调用安装包版本。
-[load_profile](/home/sia/agilicious_internal-main/agi_ros2/launch/runtime_launch.py:34) 根据自身目录定位同包 `config/`，
-选择 simulation/hardware；显式 `runtime_config` 则使用指定文件。[assemble](/home/sia/agilicious_internal-main/agi_ros2/launch/runtime_launch.py:135)
+`launch_realtime.py --normal` 调用源码 `flight.launch.py`；`ros2 launch agi_ros2 flight.launch.py` 调用安装包版本。
+[load_profile](/home/sia/agilicious_internal-main/agi_ros2/launch/flight.launch.py:35) 根据自身目录定位同包 `config/`，
+选择 simulation/hardware；显式 `runtime_config` 则使用指定文件。[assemble](/home/sia/agilicious_internal-main/agi_ros2/launch/flight.launch.py:167)
 验证模式、模型和两条 UART，把融合、传感器、导航、证据段传成只读 ROS 参数，给核心节点传同一配置绝对路径。
 [loadRuntimeConfig](/home/sia/agilicious_internal-main/agi_ros2/include/agi_ros2/runtime_config.h:144)
 加载 profile；[createPilotParams](/home/sia/agilicious_internal-main/agi_ros2/include/agi_ros2/runtime_config.h:126)
@@ -147,7 +147,7 @@ ROS2 路径禁止开启依赖 RPM 的 drag_compensation。当前 rates 命令没
 
 仿真仍是三个核心节点，Gazebo/适配器提供 `/clock`、IMU/RTK/health，sim_rc 提供 authority，输出改用 UDP。
 hardware diagnostic 以 MSP monitor 替换输出并省去控制，保留传感器/融合/证据诊断。
-[launch 退出联动](/home/sia/agilicious_internal-main/agi_ros2/launch/runtime_launch.py:245)
+[launch 退出联动](/home/sia/agilicious_internal-main/agi_ros2/launch/flight.launch.py:364)
 使任一组件或 recorder 退出时关闭整组；停止 Override 后实体接收机/failsafe 决定实际回退行为。
 
 ---

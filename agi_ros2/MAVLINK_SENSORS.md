@@ -38,7 +38,7 @@ independent dual-antenna heading require a receiver-specific extension.
 For combined hardware diagnostics before the vehicle model is available:
 
 ```sh
-./agi_ros2/scripts/launch.sh mode:=hardware diagnostic_only:=true \
+python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware diagnostic_only:=true \
   device:=/dev/serial/by-id/YOUR_MSP_UART \
   mavlink_device:=/dev/serial/by-id/YOUR_MAVLINK_UART
 ```

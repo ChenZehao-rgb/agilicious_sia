@@ -100,9 +100,9 @@ FC 适配器继承旧融合节点的 25，支持线程仍为 5。它拒绝已有
 供后续人工硬件影子验证的命令（本次没有对物理设备执行）：
 
 ```sh
-./agi_ros2/scripts/launch.sh mode:=hardware shadow_only:=true
+python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware shadow_only:=true
 # 保留旧融合兼容路径：
-./agi_ros2/scripts/launch.sh mode:=hardware state_source:=ros_ekf shadow_only:=true
+python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware state_source:=ros_ekf shadow_only:=true
 # 如需实时调度，使用 launch_realtime.py，保持 shadow_only:=true。
 ```
 
@@ -391,7 +391,7 @@ ARM/KILL、求解失败证据、MSP 超时与撤权，不修改控制器核心�
 | `agi_ros2/src/state_fusion_node.cpp` | 仅标记旧来源及加速度可用性，保留原 EKF 算法。 |
 | `agi_ros2/scripts/msp_evidence.py` | 保留物理 MSP 授权，区分 FC/旧 EKF 健康并分别记录。 |
 | `agi_ros2/scripts/launch_realtime.py` | 按状态来源选择四个 C++ 节点，继承优先级及监控/清理机制。 |
-| `agi_ros2/launch/runtime_launch.py` | 新旧状态节点互斥、配置选择和非法组合拒绝。 |
+| `agi_ros2/launch/flight.launch.py` | 新旧状态节点互斥、配置选择和非法组合拒绝。 |
 | `agilib/include/agilib/bridge/betaflight/hardware_safety.hpp` | FcFused 独立安全门和会话/重置后 AUTO 重新授权。 |
 | `agilib/include/agilib/pilot/hardware_pilot.hpp` | 保存 FC 会话/代际/重置/上一采样时间。 |
 | `agilib/src/pilot/hardware_pilot.cpp` | FC 重置清除参考/预热，重复采样不推进预热，拒绝无加速度的 drag compensation。 |

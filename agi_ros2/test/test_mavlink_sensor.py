@@ -765,26 +765,26 @@ class LaunchTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         context = LaunchContext()
-        context.launch_configurations.update(module.FLIGHT_CONFIG)
+        context.launch_configurations.update(module.DEFAULTS)
         context.launch_configurations.update({'mavlink_enabled': 'true', 'mode': 'sitl'})
         with self.assertRaisesRegex(ValueError, 'hardware'):
-            module.nodes(context)
+            module.assemble(context)
         context.launch_configurations.update({'mode': 'hardware', 'mavlink_device': ''})
         with tempfile.TemporaryDirectory() as directory:
             # An empty override keeps the profile value; make the profile device absent explicitly.
-            _, profile = module._runtime.load_profile('hardware')
+            _, profile = module.load_profile('hardware')
             profile['mavlink']['device'] = ''
             runtime_config = Path(directory) / 'hardware.yaml'
             runtime_config.write_text(yaml.safe_dump(profile))
             context.launch_configurations['runtime_config'] = str(runtime_config)
             with self.assertRaisesRegex(ValueError, 'specified'):
-                module.nodes(context)
+                module.assemble(context)
             original = Path(directory) / 'uart'
             alias = Path(directory) / 'alias'
             original.touch(); alias.symlink_to(original)
             context.launch_configurations.update({'device': str(original), 'mavlink_device': str(alias)})
             with self.assertRaisesRegex(ValueError, 'different'):
-                module.nodes(context)
+                module.assemble(context)
 
 
 if __name__ == '__main__': unittest.main()

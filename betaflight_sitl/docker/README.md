@@ -114,17 +114,12 @@ export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 `ros-jazzy-rmw-fastrtps-cpp`。两端优先接同一有线局域网，允许 DDS 通信和本机 UDP 9004。
 Docker 使用 host 网络，CM5 应使用**本机局域网 IP**，不是 Docker 网桥 IP。
 
-在 CM5 编辑 `agilib/params/betaflight_udp.yaml`，仅把 `host` 改为本机 IP，
-保留 `port: 9004` 和其余标定参数。然后用显式参数目录启动，确保读取修改后的源文件：
+在 CM5 的 `agi_ros2/config/simulation.yaml` 中将 `bridge.host` 设为运行 SITL 的本机 IP，保留端口 9004。
+两端使用一致的仿真配置。在 CM5 仓库根目录启动控制链：
 
 ```bash
-./agi_ros2/scripts/launch.sh mode:=sitl params_dir:="$PWD/agilib/params"
+python3 agi_ros2/scripts/launch_realtime.py --normal mode:=sitl
 ```
-
-若希望后续只运行 `./agi_ros2/scripts/launch.sh`，将 CM5 的
-`agi_ros2/launch/flight.launch.py` 中 `FLIGHT_CONFIG.params_dir` 设为该目录绝对路径；
-或重新构建，使修改后的 YAML 安装到默认 share/agi_ros2/params 中。
-launch 中轨迹和 bag 路径也必须在 CM5 上存在或可写。
 
 本机 run.py 不启动控制器；CM5 保持 `mode='sitl'`，从本机 `/clock` 使用仿真时间。
 仍需唯一遥控授权来源，例如在 CM5 另开终端、设置上述 ROS 环境并执行：

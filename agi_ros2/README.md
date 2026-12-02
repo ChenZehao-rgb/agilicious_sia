@@ -52,7 +52,7 @@ ACADOS_ROOT=/path/to/arm64/acados ./agi_ros2/scripts/build.sh \
 `cortex-a76` 是 CM5 选项；Jetson 根据实际 CPU 选择或省略该选项。
 ARM64 默认不构建 Gazebo 适配器，核心三节点和 MAVLink/MSP 节点仍正常构建。
 
-- `./agi_ros2/scripts/launch.sh` 加载源码 launch 和源码 `agi_ros2/config/`。修改配置后重启即可；
+- `python3 agi_ros2/scripts/launch_realtime.py --normal` 加载源码 launch 和源码 `agi_ros2/config/`。修改配置后重启即可；
   修改 C++、Python 节点或消息后仍须重新构建安装。
 - `ros2 launch agi_ros2 flight.launch.py` 加载安装包内 launch 和同包 `config/`；修改源码后重新安装。
 - `runtime_config:=/absolute/path/simulation.yaml` 可以选择另一份同结构配置；启动日志打印最终绝对路径。
@@ -84,14 +84,14 @@ ARM64 默认不构建 Gazebo 适配器，核心三节点和 MAVLink/MSP 节点�
 
 ```bash
 # 仿真，任选一个控制入口；模拟器仍由 run.py 单独运行。
-./agi_ros2/scripts/launch.sh controller:=GEO
-./agi_ros2/scripts/launch.sh controller:=MPC
+python3 agi_ros2/scripts/launch_realtime.py --normal controller:=GEO
+python3 agi_ros2/scripts/launch_realtime.py --normal controller:=MPC
 
 # 实机 GEO 影子计算；硬件仍默认 shadow，不发送控制帧。
-./agi_ros2/scripts/launch.sh mode:=hardware controller:=GEO
+python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware controller:=GEO
 
 # 参数与台架验证完成后，选择控制器并显式允许输出。
-./agi_ros2/scripts/launch.sh mode:=hardware controller:=GEO shadow_only:=false
+python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware controller:=GEO shadow_only:=false
 
 # 安装入口使用相同选项，读取安装包内配置。
 ros2 launch agi_ros2 flight.launch.py mode:=hardware controller:=GEO
@@ -190,13 +190,13 @@ ROS2 分支从 `config/simulation.yaml` 的 `bridge` 段写入并回读**隔离�
 
 ```bash
 python3 betaflight_sitl/run.py --runtime-config /absolute/path/simulation.yaml
-./agi_ros2/scripts/launch.sh runtime_config:=/absolute/path/simulation.yaml
+python3 agi_ros2/scripts/launch_realtime.py --normal runtime_config:=/absolute/path/simulation.yaml
 ```
 
 终端 2，在运行融合/控制/输出的主机：
 
 ```bash
-./agi_ros2/scripts/launch.sh
+python3 agi_ros2/scripts/launch_realtime.py --normal
 ```
 
 默认 `mode:=sitl`、正常时效检查；实际轨迹由 `simulation.yaml` 的 `flight.trajectory` 决定，
@@ -244,7 +244,7 @@ FC 的本地位置原点由固件估计器建立，不保证与 Gazebo 世界原
 # 终端 1
 python3 betaflight_sitl/run.py --runtime-config /tmp/simulation.yaml
 # 终端 2
-./agi_ros2/scripts/launch.sh runtime_config:=/tmp/simulation.yaml
+python3 agi_ros2/scripts/launch_realtime.py --normal runtime_config:=/tmp/simulation.yaml
 # 终端 3，已 source ROS 和 agi_ros2 安装环境
 ros2 run agi_ros2 sim_rc.py --ros-args -p runtime_config:=/tmp/simulation.yaml
 ```
@@ -417,7 +417,7 @@ ros2 topic info /cm5/pose -v
 ros2 topic echo /cm5/pose --once
 ros2 topic hz /cm5/pose
 ros2 topic delay /cm5/pose
-./agi_ros2/scripts/launch.sh mode:=hardware state_source:=mocap shadow_only:=true
+python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware state_source:=mocap shadow_only:=true
 ```
 
 用 `mocap_topic:=/实际话题` 或配置项 `state.mocap_topic` 指定其他名称。
@@ -468,7 +468,7 @@ Z 向上，机头朝 +X 对应 yaw 为零。融合节点让本地 `odom` 使用�
 1. **模型尚未准备好时读取实机数据：**
 
    ```bash
-   ./agi_ros2/scripts/launch.sh mode:=hardware diagnostic_only:=true
+   python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware diagnostic_only:=true
    ```
 
    启动 MAVLink、GNSS adapter、融合、MSP monitor、证据节点，不构造控制器、不启动输出节点，
@@ -478,7 +478,7 @@ Z 向上，机头朝 +X 对应 yaw 为零。融合节点让本地 `odom` 使用�
 2. **所选控制器的真实模型填完后运行影子计算：**
 
    ```bash
-   ./agi_ros2/scripts/launch.sh mode:=hardware
+   python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware
    # 等价只读封装，仍读取同一hardware.yaml：
    # ros2 launch agi_ros2 shadow.launch.py
    ```
@@ -491,7 +491,7 @@ Z 向上，机头朝 +X 对应 yaw 为零。融合节点让本地 `odom` 使用�
 3. **机体模型、所选推力映射、质量门限和遥测全部就绪后，显式启用输出入口：**
 
    ```bash
-   ./agi_ros2/scripts/launch.sh mode:=hardware shadow_only:=false
+   python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware shadow_only:=false
    ```
 
    CM5 若出现控制线程被普通系统任务抢占、引发 `IMU stale/future`，可使用可选的实时调度入口：
@@ -506,8 +506,8 @@ Z 向上，机头朝 +X 对应 yaw 为零。融合节点让本地 `odom` 使用�
    四节点的辅助线程为 5；也会检查并设置后来创建的辅助线程。ROS 节点仍由当前用户运行，只有 `chrt` 使用 sudo。
    10 ms IMU 时效、8 ms 控制计算预算及其他安全门限保持不变；不修改 CPU 调频或系统永久配置。
    已有节点运行、权限不足、设置失败或节点退出时会拒绝启动或停止本次启动的节点，Ctrl-C 也会清理节点。
-   此入口要求明确传入 `mode:=hardware`，其余参数传给原来的 `launch.sh`。退出后进程调度设置随进程消失，
-   使用原 `launch.sh` 即可恢复普通调度。实时调度改善本机时延，不替代拆桨验收、负载测试及实飞前验证。
+   此入口要求明确传入 `mode:=hardware`，其余参数直接传给源码 `flight.launch.py`。退出后进程调度设置随进程消失，
+   在入口脚本后加 `--normal` 即可恢复普通调度。实时调度改善本机时延，不替代拆桨验收、负载测试及实飞前验证。
 
    这仅允许程序在证据满足时发送四通道 AETR，不会 ARM。静止、未解锁时先完成原点和 IMU 初始化；
    观察导航/估计/配置/推力/围栏就绪以及 50 个健康控制预热周期；人工起飞到目标高度，
@@ -772,7 +772,7 @@ CPU 为两次采样间的平均繁忙比例，idle 与 iowait 不计入繁忙时
 
 ```bash
 ./agi_ros2/scripts/build.sh
-./agi_ros2/scripts/launch.sh mode:=hardware shadow_only:=false bench_fixed_gps:=true
+python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware shadow_only:=false bench_fixed_gps:=true
 ```
 
 `bench_fixed_gps` 默认关闭。开启后，MAVLink 节点每 100 ms 生成一次固定经纬度、固定 MSL 高度和

@@ -16,7 +16,8 @@ COMMANDS = {
     'hardware': {'launch_realtime': ['python3', 'agi_ros2/scripts/launch_realtime.py',
                                    'mode:=hardware', 'shadow_only:=false']},
     'simulation': {'sitl': ['python3', 'betaflight_sitl/run.py', '--runtime-config', SIMULATION_PROFILE],
-                   'flight': ['./agi_ros2/scripts/launch.sh', 'runtime_config:=' + SIMULATION_PROFILE],
+                   'flight': ['python3', 'agi_ros2/scripts/launch_realtime.py', '--normal', 'mode:=sitl',
+                             'shadow_only:=false', 'runtime_config:=' + SIMULATION_PROFILE],
                    'sim_rc': ['ros2', 'run', 'agi_ros2', 'sim_rc.py', '--ros-args', '-p', 'runtime_config:=' + SIMULATION_PROFILE]},
 }
 
@@ -197,7 +198,7 @@ class RuntimeLauncher:
     def environment(self):
         env = os.environ.copy()
         env['PYTHONUNBUFFERED'] = '1'
-        # launch.sh sources this overlay itself. sim_rc must receive the same
+        # The flight entry sources this overlay itself. sim_rc must receive the same
         # environment; source only deployment-owned, known paths, never HTTP text.
         setup = self.root / 'install/agi_ros2/local_setup.bash'
         if not setup.is_file():

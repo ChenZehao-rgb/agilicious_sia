@@ -25,7 +25,7 @@ def import_path(name, path):
     return module
 
 
-runtime = import_path('runtime_launch_test', ROOT / 'agi_ros2/launch/runtime_launch.py')
+runtime = import_path('runtime_launch_test', ROOT / 'agi_ros2/launch/flight.launch.py')
 sitl = import_path('sitl_run_test', ROOT / 'betaflight_sitl/run.py')
 SMALL_THRUST = {'a1_n': 3.0411331993565565, 'a2_n': 138.51944503645788, 'a3_n': -65.93137222790723,
                 'reference_voltage_v': 24.0, 'voltage_exponent_p': 1.253471255346232}
@@ -75,6 +75,18 @@ class RuntimeProfiles(unittest.TestCase):
         context = self.context(**values)
         nodes = [node for node in runtime.assemble(context) if isinstance(node, Node)]
         return {node.node_executable: evaluate_parameters(context, node._Node__parameters)[0] for node in nodes}
+
+    def test_ui_commands_disable_shadow_on_both_nodes(self):
+        launcher = import_path('ui_commands', ROOT / 'agi_ros2/scripts/runtime_launcher.py')
+        for role, entry in [('hardware', 'launch_realtime'), ('simulation', 'flight')]:
+            with self.subTest(role=role):
+                argv = launcher.COMMANDS[role][entry]
+                values = dict(arg.split(':=', 1) for arg in argv if ':=' in arg)
+                if 'runtime_config' in values:
+                    values['runtime_config'] = str(ROOT / values['runtime_config'])
+                nodes = self.actions(state_source='', **values)
+                for name in ('control_node', 'command_output_node'):
+                    self.assertIs(nodes[name]['shadow_only'], False)
 
     def test_simulation_matches_existing_model_controller_and_fc_settings(self):
         path, profile = runtime.load_profile('sitl')

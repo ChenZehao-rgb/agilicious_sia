@@ -128,7 +128,7 @@ g++ -std=c++17 -O1 -fno-finite-math-only \
    journalctl -b -u systemd-timesyncd --no-pager
    # 确认 NTPSynchronized 输出 yes 后执行；按实际部署核对使用的校时服务。
    sudo timedatectl set-ntp false
-   agi_ros2/scripts/launch.sh mode:=hardware shadow_only:=true \
+   python3 agi_ros2/scripts/launch_realtime.py --normal mode:=hardware shadow_only:=true \
      bench_fixed_gps:=false record_bag:=true
    ```
 

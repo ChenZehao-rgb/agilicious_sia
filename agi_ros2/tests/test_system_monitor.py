@@ -80,7 +80,7 @@ class ResourceTests(unittest.TestCase):
         self.assertNotIn('cpu_percent', {item.key for item in messages[3].status[0].values})
 
     def test_monitor_only_runs_with_recorder_and_does_not_stop_flight(self):
-        path = ROOT / 'agi_ros2/launch/runtime_launch.py'
+        path = ROOT / 'agi_ros2/launch/flight.launch.py'
         spec = importlib.util.spec_from_file_location('resource_runtime', path)
         runtime = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(runtime)

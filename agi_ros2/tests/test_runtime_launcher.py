@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fixed-launch tests using owned short processes, never the flight/hardware chain."""
+import json
 import os
 from pathlib import Path
 import signal
@@ -29,8 +30,32 @@ class RepositoryRootTests(unittest.TestCase):
         commands = runtime.COMMANDS['simulation']
         profile = 'agi_ros2/config/simulation.yaml'
         self.assertEqual(commands['sitl'][-2:], ['--runtime-config', profile])
-        self.assertEqual(commands['flight'][-1], 'runtime_config:=' + profile)
+        self.assertEqual(commands['flight'], ['python3', 'agi_ros2/scripts/launch_realtime.py', '--normal',
+                                              'mode:=sitl', 'shadow_only:=false', 'runtime_config:=' + profile])
         self.assertEqual(commands['sim_rc'][-1], 'runtime_config:=' + profile)
+
+    def test_normal_entry_execs_ros_with_original_arguments_and_exit_status(self):
+        with tempfile.TemporaryDirectory(prefix='flight root ') as directory:
+            root = Path(directory)
+            script = root / 'agi_ros2/scripts/launch_realtime.py'
+            script.parent.mkdir(parents=True)
+            script.write_bytes(Path(runtime.__file__).with_name(script.name).read_bytes())
+            overlay = root / 'install/agi_ros2/local_setup.bash'
+            overlay.parent.mkdir(parents=True)
+            overlay.write_text('export FLIGHT_OVERLAY=loaded\n')
+            ros = root / 'ros2'
+            ros.write_text('#!/usr/bin/python3\nimport json, os, sys\n'
+                           'print(json.dumps([os.getpid(), os.environ["FLIGHT_OVERLAY"], *sys.argv[1:]]))\n'
+                           'sys.exit(37)\n')
+            ros.chmod(0o755)
+            args = ['mode:=sitl', 'runtime_config:=/tmp/a b;$(false).yaml']
+            env = dict(os.environ, ROS_DISTRO='humble', PATH=str(root) + ':' + os.environ['PATH'])
+            with subprocess.Popen([sys.executable, str(script), '--normal', *args], env=env,
+                                  stdout=subprocess.PIPE, text=True) as process:
+                output, _ = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 37)
+                self.assertEqual(json.loads(output), [process.pid, 'loaded', 'launch',
+                                                      str(root / 'agi_ros2/launch/flight.launch.py'), *args])
 
     def test_source_installed_and_subdirectory_for_both_deployments(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -66,7 +91,7 @@ class RuntimeTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         for file in ('agi_ros2/scripts/launch_realtime.py', 'betaflight_sitl/run.py',
-                     'agi_ros2/scripts/launch.sh', 'agi_ros2/scripts/sim_rc.py'):
+                     'agi_ros2/scripts/sim_rc.py'):
             path = self.root / file
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()

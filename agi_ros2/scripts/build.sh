@@ -9,7 +9,7 @@ export CCACHE_DIR="$repo/build/ccache"
 export CCACHE_TEMPDIR="$repo/build/ccache/tmp"
 mkdir -p "$CCACHE_TEMPDIR"
 # colcon with --merge-install keeps both paths the ROS 2 entry points expect:
-# install/agi_ros2/local_setup.bash (launch.sh) and
+# install/agi_ros2/local_setup.bash (launch_realtime.py) and
 # install/agi_ros2/lib/agi_ros2/control_node (run.py --no-build check).
 colcon build --base-paths "$repo/agi_ros2" \
   --install-base "$repo/install/agi_ros2" --merge-install \

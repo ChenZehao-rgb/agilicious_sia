@@ -316,7 +316,7 @@ def main():
             simulator += ['--betaloop-home', str(args.betaloop_home.resolve())]
         commands = [
             ('sim', simulator),
-            ('flight', ['./agi_ros2/scripts/launch.sh', 'runtime_config:=' + str(runtime),
+            ('flight', ['python3', 'agi_ros2/scripts/launch_realtime.py', '--normal', 'runtime_config:=' + str(runtime),
                         'bag_output:=' + str(out / 'bag')]),
             ('sim_rc', ['ros2', 'run', 'agi_ros2', 'sim_rc.py', '--ros-args',
                         '-p', 'runtime_config:=' + str(runtime)])]

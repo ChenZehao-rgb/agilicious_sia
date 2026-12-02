@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch hardware nodes with per-thread FIFO scheduling, retaining safety gates.
+"""Launch flight with hardware FIFO scheduling, or use --normal for ordinary scheduling.
 
 Run `sudo -v` first if passwordless sudo is unavailable. Only chrt runs as root;
 ROS nodes retain the invoking user's identity. No persistent host settings change.
@@ -94,12 +94,31 @@ def expected_nodes(arguments):
     return {'mavlink_sensor_node', estimator, 'control_node', 'command_output_node'}
 
 
+def launch_command(arguments):
+    # Keep launch arguments positional, including paths containing shell metacharacters.
+    setup = """set -e
+if [[ -z ${ROS_DISTRO:-} ]]; then
+    if [[ -f /opt/ros/jazzy/setup.bash ]]; then source /opt/ros/jazzy/setup.bash
+    else source /opt/ros/humble/setup.bash; fi
+fi
+source "$1/install/agi_ros2/local_setup.bash"
+flight="$1/agi_ros2/launch/flight.launch.py"
+shift
+exec ros2 launch "$flight" "$@"
+"""
+    return ['/bin/bash', '-c', setup, 'flight', str(ROOT), *arguments]
+
+
 def main():
     arguments = sys.argv[1:]
     if arguments == ['--help'] or not arguments:
         print(__doc__)
-        print('Usage: launch_realtime.py mode:=hardware shadow_only:=true')
+        print('Usage: launch_realtime.py mode:=hardware [name:=value ...]')
+        print('       launch_realtime.py --normal [name:=value ...]')
         return 0
+    if arguments[0] == '--normal':
+        command = launch_command(arguments[1:])
+        os.execv(command[0], command)
     modes = [value.split(':=', 1)[1] for value in arguments if value.startswith('mode:=')]
     if modes != ['hardware']:
         raise RuntimeError('Specify mode:=hardware exactly once; this entry is for hardware only')
@@ -113,8 +132,7 @@ def main():
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, interrupted)
-    process = subprocess.Popen([str(ROOT / 'agi_ros2/scripts/launch.sh'), *arguments],
-                               start_new_session=True)
+    process = subprocess.Popen(launch_command(arguments), start_new_session=True)
     try:
         deadline = time.monotonic() + 15
         while process.poll() is None:

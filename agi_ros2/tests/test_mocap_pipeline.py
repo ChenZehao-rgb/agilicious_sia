@@ -1,11 +1,11 @@
 """OptiTrack launch and ROS integration checks with synthetic sensors and a PTY."""
 
+from runpy import run_path
 import math
 import os
 from pathlib import Path
 import pty
 import subprocess
-import sys
 import tempfile
 import time
 import unittest
@@ -26,17 +26,16 @@ from agi_ros2.msg import Authority, ControlCommand, FusedState, Health, Navigati
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / 'agi_ros2/config/hardware.yaml'
 BIN = Path(os.environ.get('AGI_TEST_BIN', ROOT / 'install/agi_ros2/lib/agi_ros2'))
-sys.path.insert(0, str(ROOT / 'agi_ros2/launch'))
-import runtime_launch
+flight = run_path(str(ROOT / 'agi_ros2/launch/flight.launch.py'))
 
 
 class LaunchTest(unittest.TestCase):
     def nodes(self, mode, source, **overrides):
         context = LaunchContext()
-        context.launch_configurations.update(runtime_launch.DEFAULTS, mode=mode, state_source=source, record_bag='false')
+        context.launch_configurations.update(flight['DEFAULTS'], mode=mode, state_source=source, record_bag='false')
         context.launch_configurations.update(overrides)
         return {action.node_executable: evaluate_parameters(context, action._Node__parameters)[0]
-                for action in runtime_launch.assemble(context) if isinstance(action, Node)}
+                for action in flight['assemble'](context) if isinstance(action, Node)}
 
     def test_source_selection(self):
         mocap = self.nodes('hardware', 'mocap', mocap_topic='/camera/pose')
