@@ -39,11 +39,10 @@ yaw_deadband: 0
 # it biases the feed-forward by about 5% of full throttle at both ends of the
 # range, which matters once a trajectory asks for sustained high collective.
 #
-# hover_throttle is the stick position that hovers; measured with
-# betaflight_sitl/calibrate_plant.py, whose trim search puts the hover motor
-# output at 0.4040 for the overlay model; trimmed to the observed steady hover.
+# Nominal hover stick position from the square-law fit at 0.734 kg and
+# 78.4532 N total static thrust. The idle adjustment uses motor_idle below.
 motor_idle: 0.055
-hover_throttle: 0.3800
+hover_throttle: 0.262331
 min_check: 1050
 
 # Betaflight inner-loop gains, written into the isolated EEPROM by

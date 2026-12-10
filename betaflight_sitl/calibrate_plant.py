@@ -184,9 +184,8 @@ def measure(link: PlantLink, command: float, window: float, inflow_band: float) 
         packet = link.poll(1.0)
         if packet is None:
             raise RuntimeError("lost the Gazebo plant link while measuring")
-        # The FDM frame is z-down and Gazebo reports kinematic acceleration, so
-        # mass-normalised collective thrust is g minus the reported value.
-        accel = 9.8066 - packet.accel[2]
+        # The Gazebo plugin sends negated body-FLU specific force in the FDM packet.
+        accel = -packet.accel[2]
         all_accels.append(accel)
         all_climbs.append(packet.climb_rate)
         if abs(packet.climb_rate) <= inflow_band:
@@ -391,6 +390,7 @@ def main() -> int:
     hover_command = fit_hover_command(samples, 9.8066)
     result = {
         "samples": samples,
+        "acceleration_source": "negative FDM body-Z specific force",
         "hover_motor_command": trim,
         "hover_motor_command_interpolated": hover_command,
         "max_accel": max((sample["static_accel"] for sample in samples), default=0.0),

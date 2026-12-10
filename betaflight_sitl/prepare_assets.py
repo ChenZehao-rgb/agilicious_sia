@@ -90,8 +90,8 @@ SOURCE_ROTOR_CLA = 0.25
 
 AIR_DENSITY = 1.2041
 GRAVITY = 9.8066
-# Link masses in the Aeroloop model sum to this.
-MODEL_MASS_KG = 0.54
+# Total mass of the generated overlay, including the payload in base_link.
+MODEL_MASS_KG = 0.734
 
 # The plugin drives each rotor joint with a velocity servo, so the reachable
 # speed is vel_p_gain / (vel_p_gain + joint damping) of the commanded one.
@@ -103,21 +103,18 @@ ROTOR_SERVO_DROOP = 0.01 / (0.01 + 0.004)
 PLUGIN_MAX_RPM = 3352.0
 # Effective blade angle of attack at hover, matched to a 5" freestyle prop.
 OVERLAY_ROTOR_A0 = 0.23
-# Static thrust at full motor output, relative to the model's weight.  Real
-# freestyle quadcopters run 4:1 to 8:1; the reference trajectories in
-# miscellaneous/datasets need up to 3.8:1 as pure feed-forward (LOOP14_38) plus
-# headroom for the tracking controller to correct on top of it.
-TARGET_THRUST_TO_WEIGHT = 5.75
+# Nominal zero-inflow thrust per rotor at full motor command (2 kgf).
+ROTOR_MAX_STATIC_THRUST_N = 19.6133
+# Gazebo fixed-mount calibration: nominal four-rotor thrust was 78.330 N
+# before the area correction, against the 78.4532 N target.
+ROTOR_AREA_CALIBRATION = 1.00158
 
 
 def _overlay_rotor_area() -> float:
-    """Blade-element area that hits TARGET_THRUST_TO_WEIGHT at the chosen a0."""
+    """Set the blade area for the nominal full-command static rotor thrust."""
     rotor_speed_max = ROTOR_SERVO_DROOP * PLUGIN_MAX_RPM
-    thrust_per_rotor = (
-        TARGET_THRUST_TO_WEIGHT * MODEL_MASS_KG * GRAVITY / len(BETAFLIGHT_QUADX_JOINT_ORDER)
-    )
-    thrust_coefficient = thrust_per_rotor / rotor_speed_max**2
-    return thrust_coefficient / (
+    thrust_coefficient = ROTOR_MAX_STATIC_THRUST_N / rotor_speed_max**2
+    return ROTOR_AREA_CALIBRATION * thrust_coefficient / (
         AIR_DENSITY * SOURCE_ROTOR_CLA * OVERLAY_ROTOR_A0 * SOURCE_ROTOR_CP**2
     )
 
@@ -302,6 +299,18 @@ def prepare_assets(
     model = model_tree.getroot().find("model")
     if model is None:
         raise RuntimeError(f"no <model> in {source_model}")
+
+    # Model the added payload at the base link's center of mass.
+    base_mass = model.find("link[@name='base_link']/inertial/mass")
+    if base_mass is None:
+        raise RuntimeError(f"no base_link mass in {source_model}")
+    other_mass = sum(
+        float(link_mass.text) for link_mass in model.findall("link/inertial/mass")
+        if link_mass is not base_mass
+    )
+    if not math.isfinite(other_mass) or other_mass >= MODEL_MASS_KG:
+        raise RuntimeError(f"invalid non-base link mass in {source_model}")
+    base_mass.text = f"{MODEL_MASS_KG - other_mass:.12g}"
 
     bf_plugins = [
         plugin

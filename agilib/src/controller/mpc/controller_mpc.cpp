@@ -140,6 +140,7 @@ bool MpcController::updateParameters(const Quadrotor& quad, const std::shared_pt
 	return updateParameters(quad) && updateParameters(params);
 }
 
+// 设置物理模型限制
 bool MpcController::updateParameters(const Quadrotor& quad) {
 	if (!quad.validRatesThrust()) return false;
 	std::lock_guard<std::mutex> guard(_acados_mutex);

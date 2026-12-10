@@ -1,0 +1,144 @@
+{
+  "file": "21_CIRCLE_CRUISE_R350_N1_CCW_95mps.csv",
+  "kind": "circle",
+  "center_m": [
+    0,
+    0,
+    0
+  ],
+  "radius_m": 350.0,
+  "turns": 1,
+  "clockwise": false,
+  "start_m": [
+    350.0,
+    0.0,
+    0.0
+  ],
+  "requested_max_speed_mps": 95.0,
+  "max_speed_mps": 95.00000000000001,
+  "speed_limited": false,
+  "duration_s": 69.4457323425112,
+  "samples": 18001,
+  "max_dt_s": 0.0038580962412595454,
+  "verification_samples_per_leg": 36001,
+  "thrust_max_fraction": 0.5,
+  "rotor_thrust_limit_N": 9.80665,
+  "min_rotor_thrust_N": 1.799276350371865,
+  "max_rotor_thrust_N": 5.062802883133808,
+  "max_body_rate_rad_s": 0.30591110705009006,
+  "max_abs_body_rate_rad_s": [
+    0.2658122376458109,
+    0.28005136115944274,
+    0.09648569557099719
+  ],
+  "max_acceleration_mps2": 25.785714285714295,
+  "max_abs_acceleration_mps2": [
+    25.78571428571429,
+    25.78571428571429,
+    0.0
+  ],
+  "max_body_angular_acceleration_rad_s2": 0.060472037395322024,
+  "max_abs_body_angular_acceleration_rad_s2": [
+    0.04814694958056265,
+    0.04412323431423104,
+    0.029780858816025102
+  ],
+  "csv_columns": [
+    "t",
+    "p_x",
+    "p_y",
+    "p_z",
+    "q_w",
+    "q_x",
+    "q_y",
+    "q_z",
+    "v_x",
+    "v_y",
+    "v_z",
+    "w_x",
+    "w_y",
+    "w_z",
+    "a_lin_x",
+    "a_lin_y",
+    "a_lin_z",
+    "a_rot_x",
+    "a_rot_y",
+    "a_rot_z",
+    "u_1",
+    "u_2",
+    "u_3",
+    "u_4",
+    "jerk_x",
+    "jerk_y",
+    "jerk_z",
+    "snap_x",
+    "snap_y",
+    "snap_z"
+  ],
+  "quad_parameters": {
+    "mass": 0.734,
+    "tbm_fr": [
+      0.13,
+      -0.22,
+      0.0
+    ],
+    "tbm_bl": [
+      -0.13,
+      0.2,
+      0.0
+    ],
+    "tbm_br": [
+      -0.13,
+      -0.2,
+      0.0
+    ],
+    "tbm_fl": [
+      0.13,
+      0.22,
+      0.0
+    ],
+    "inertia": [
+      0.0065,
+      0.006,
+      0.0115
+    ],
+    "motor_omega_min": 0.0,
+    "motor_omega_max": 2394.3,
+    "motor_tau": 0.012,
+    "omega_max": [
+      17.45,
+      17.45,
+      17.45
+    ],
+    "thrust_map": [
+      3.4213596e-06,
+      0.0,
+      0.0
+    ],
+    "kappa": 0.1,
+    "thrust_min": 0.0,
+    "thrust_max": 19.6133,
+    "rotors_config": "cross",
+    "aero_coeff_1": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "aero_coeff_3": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "aero_coeff_h": 0.0
+  },
+  "model": "ideal rigid body, static rotor limits; no aerodynamic drag or motor lag",
+  "duration_search": "fixed cruise speed and geometry",
+  "gazebo_tracking_validated": false,
+  "heading": "circle tangent",
+  "cruise_speed_mps": 95.0,
+  "cruise_start_s": 23.148577447503737,
+  "cruise_end_s": 46.29715489500747,
+  "within_generator_thrust_margin": true,
+  "within_nominal_rotor_limits": true,
+  "max_collective_acceleration_mps2": 27.58755961383664
+}

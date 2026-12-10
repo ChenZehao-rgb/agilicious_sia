@@ -10,19 +10,19 @@ world_origin:
   longitude: 123.4411319
 state:
   # Real Betaflight SITL estimator over its TCP UART; ROS performs no state estimation.
-  source: mocap
+  source: fc_fused
   # For state.source=mocap, Gazebo supplies PoseStamped in world.
   mocap_topic: /sensors/mocap/pose
   mocap_observation_delay: 0.05
   # Delay the ENU horizontal velocity only, in whole milliseconds. 0 disables it.
-  sitl_xy_velocity_delay_ms: 200
+  sitl_xy_velocity_delay_ms: 0
 mavlink:
   device: 'tcp://127.0.0.1:5762'
   odometry_rate_hz: 100
   estimator_status_rate_hz: 50
 evidence:
-  geofence_min: [-50.0, -50.0, -50.0]
-  geofence_max: [50.0, 50.0, 50.0]
+  geofence_min: [-2200.0, -2200.0, -100.0]
+  geofence_max: [2200.0, 2200.0, 100.0]
 flight:
   trajectory: ''
   thrust_table: ''
@@ -76,10 +76,10 @@ pilot:
   # Inertia, geometry, kappa, motor and aerodynamic data belong to an optional plant model,
   # not this ideal outer-loop predictor. No unmeasured dynamics are filled with defaults.
   quadrotor:
-    mass: 0.734
-    omega_max: [1.0, 1.0, 0.5]
+    mass: 0.734  # Gazebo betaloop_iris overlay including payload
+    omega_max: [10.0, 10.0, 5.0]
     thrust_min: 0.0
-    thrust_max: 7.64
+    thrust_max: 19.6133  # N per rotor, matching the 2 kgf Gazebo model target
   dt_min: 0.01
   outerloop_divisor: 1
   dt_telemetry: 0.1
@@ -109,7 +109,7 @@ bridge:
   deadband: 0
   yaw_deadband: 0
   motor_idle: 0.055
-  hover_throttle: 0.38
+  hover_throttle: 0.262331  # nominal square-law map for the 2 kgf rotors
   min_check: 1050
   p_roll: 45
   i_roll: 80

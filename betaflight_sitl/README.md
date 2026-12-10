@@ -67,19 +67,26 @@ python3 betaflight_sitl/generate_line_circle.py line \
 # 圆心 (0, 0, 2)、半径 5 m 的水平圆，最大速度 8 m/s
 python3 betaflight_sitl/generate_line_circle.py circle \
   --center 0 0 2 --radius 5 --max-speed 8
+
+# 半圈加速、恒速一圈、半圈减速，机头沿圆周切线
+python3 betaflight_sitl/generate_line_circle.py circle \
+  --radius 125 --constant-speed --speeds 50
 ```
 
 直线的 `--length` 与 `--end` 二选一；长度表示从起点沿世界坐标 +X 的距离，默认 20 m。
 圆周从圆心沿 +X 偏移一个半径的位置出发，默认逆时针一圈（从 +Z 向下看）；
 `--clockwise` 改为顺时针，`--turns N` 指定圈数。圆周仅在整个轨迹起终点静止。
 `--max-speed`（别名 `--speeds`）可接受多个值，分别生成文件。
+圆轨迹启用 `--constant-speed` 后，`--speeds` 指定精确的恒速段速度，`--turns` 指定恒速圈数。
+生成器保持指定半径和速度，并检查参考轨迹每个采样点的单桨推力上限。任何单桨超过
+`--quad` 中最大推力的 70% 时，该工况会报错，CSV 和 JSON 不会写出。JSON 记录恒速区间和参考推力。
 
 每条轨迹生成后打印总持续时间、实际峰值速度、最大机体角速度、最大线加速度和最大机体角加速度，
 同时写入 JSON。角速度与加速度同时报告向量模长峰值和各轴绝对值峰值，各轴峰值不一定出现在同一时刻。
 线加速度使用 CSV 世界坐标系且不含重力，单位为 m/s²；角速度和角加速度使用机体系，单位分别为 rad/s 和 rad/s²。
 峰值取自每段至少 24001 个复核采样点，往返轨迹包含两个方向，总持续时间包含去程和回程。
 
-轨迹采用与 `generate_helix.py` 相同的平滑进度多项式、理想刚体模型、单桨最大推力的
+默认模式采用与 `generate_helix.py` 相同的平滑进度多项式、理想刚体模型、单桨最大推力的
 70% 上限、最小推力和机体系角速度约束。固定长度或半径下如果速度过高，脚本以 8%
 增量延长时间，直到两个方向均通过约束检查（往返时分别检查），并对每段至少 24001
 个采样点进行复核；实际峰值可能低于指定上限。这里的约束检查不等于 Gazebo 跟踪验证。
@@ -167,16 +174,11 @@ python3 betaflight_sitl/calibrate_plant.py
 ```
 
 它先用二分法搜索悬停电机指令（这一项不受气动入流影响），再逐点测量归一化推力。
-每次测量都从悬停进入，取穿越零爬升率的样本，避免桨盘轴向入流污染读数。当前
-覆盖层模型的结果：
-
-```text
-hover motor command = 0.4040
-collective thrust   = 56.6 * motor^2  [m/s^2]，满油门 5.75:1 推重比
-```
-
-这两个数分别决定 `betaflight_udp.yaml` 的 `hover_throttle` 和
-`quads/betaloop_iris.yaml` 的 `thrust_max` / `thrust_map`。换模型后必须重跑。
+每次测量都从悬停进入，取穿越零爬升率的样本，避免桨盘轴向入流污染读数。
+当前覆盖层的标称质量为 0.734 kg，单桨满输出静态推力目标为 2 kgf
+（19.6133 N），集体满输出约为 106.88 m/s²。按平方律，标称悬停电机指令约为 0.303。
+`simulation.yaml` 和 `betaflight_udp.yaml` 的 `hover_throttle` 使用这一平方映射，
+`quads/betaloop_iris.yaml` 的 `thrust_max` / `thrust_map` 使用同一静态推力目标。
 
 ## 为什么要改 Gazebo 的动力学参数
 
@@ -187,9 +189,8 @@ Aeroloop 的 Iris 把每个桨建成两片 gz-sim `LiftDrag` 叶素，升力系�
 去。这就是原来"乱飞"的根本原因，而不是控制器参数。
 
 `prepare_assets.py` 在生成的覆盖层里同比例放大 `a0`、缩小 `area`：零升力入流从
-0.8 m/s 移到约 20 m/s，而静态推力和桨的阻力矩逐位不变。在此之上再乘一个推力
-系数，把推重比从 2.9:1 提到 5.75:1 —— `LOOP14_38` 光前馈就要 3.8:1，跟踪还需要
-在前馈之上留出修正余量。原始的 `~/aeroloop_gazebo` 不会被修改。
+0.8 m/s 移到约 20 m/s。叶素面积按当前单桨静态推力目标计算，覆盖层还把新增配重
+归入 `base_link`，使各 link 质量合计为 0.734 kg。原始 Aeroloop 资源由覆盖层读取。
 
 同一份覆盖层还把里程计换成插件直接发布的真值：`gz-sim` 的 `OdometryPublisher`
 用位姿差分估速度，而且三维模式下发的是**欧拉角速率**而非机体角速度，只在悬停

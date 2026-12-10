@@ -1,0 +1,137 @@
+{
+  "file": "CIRCLE_R3_N1_CCW_3mps.csv",
+  "kind": "circle",
+  "center_m": [
+    0.0,
+    0.0,
+    2.0
+  ],
+  "radius_m": 3.0,
+  "turns": 1,
+  "clockwise": false,
+  "start_m": [
+    3.0,
+    0.0,
+    2.0
+  ],
+  "requested_max_speed_mps": 3.0,
+  "max_speed_mps": 3.0,
+  "speed_limited": false,
+  "duration_s": 15.462526341887262,
+  "samples": 3431,
+  "max_dt_s": 0.004509903516384028,
+  "verification_samples_per_leg": 24001,
+  "thrust_max_fraction": 0.7,
+  "rotor_thrust_limit_N": 5.348,
+  "min_rotor_thrust_N": 1.3237839989821683,
+  "max_rotor_thrust_N": 1.3924759642999496,
+  "max_body_rate_rad_s": 0.3468587468090167,
+  "max_abs_body_rate_rad_s": [
+    0.3316855886612974,
+    0.2870399151122731,
+    0.10146753427737461
+  ],
+  "max_acceleration_mps2": 3.0000000000000004,
+  "max_abs_acceleration_mps2": [
+    3.0000000000000004,
+    2.444497928074904,
+    0.0
+  ],
+  "max_body_angular_acceleration_rad_s2": 0.4645185885245025,
+  "max_abs_body_angular_acceleration_rad_s2": [
+    0.38905114387733875,
+    0.4631517964186277,
+    0.13102195406952433
+  ],
+  "csv_columns": [
+    "t",
+    "p_x",
+    "p_y",
+    "p_z",
+    "q_w",
+    "q_x",
+    "q_y",
+    "q_z",
+    "v_x",
+    "v_y",
+    "v_z",
+    "w_x",
+    "w_y",
+    "w_z",
+    "a_lin_x",
+    "a_lin_y",
+    "a_lin_z",
+    "a_rot_x",
+    "a_rot_y",
+    "a_rot_z",
+    "u_1",
+    "u_2",
+    "u_3",
+    "u_4",
+    "jerk_x",
+    "jerk_y",
+    "jerk_z",
+    "snap_x",
+    "snap_y",
+    "snap_z"
+  ],
+  "quad_parameters": {
+    "mass": 0.54,
+    "tbm_fr": [
+      0.13,
+      -0.22,
+      0.0
+    ],
+    "tbm_bl": [
+      -0.13,
+      0.2,
+      0.0
+    ],
+    "tbm_br": [
+      -0.13,
+      -0.2,
+      0.0
+    ],
+    "tbm_fl": [
+      0.13,
+      0.22,
+      0.0
+    ],
+    "inertia": [
+      0.0065,
+      0.006,
+      0.0115
+    ],
+    "motor_omega_min": 0.0,
+    "motor_omega_max": 2394.3,
+    "motor_tau": 0.012,
+    "omega_max": [
+      17.45,
+      17.45,
+      17.45
+    ],
+    "thrust_map": [
+      1.332e-06,
+      0.0,
+      0.0
+    ],
+    "kappa": 0.1,
+    "thrust_min": 0.0,
+    "thrust_max": 7.64,
+    "rotors_config": "cross",
+    "aero_coeff_1": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "aero_coeff_3": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "aero_coeff_h": 0.0
+  },
+  "model": "ideal rigid body, static rotor limits; no aerodynamic drag or motor lag",
+  "duration_search": "8% time increments; 12001 samples, verified at >=24001 samples per leg",
+  "gazebo_tracking_validated": false
+}
