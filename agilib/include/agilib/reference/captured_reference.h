@@ -292,6 +292,7 @@ private:
 		result.state = state.getHoverState();
 		result.state.t = t;
 		result.input = Command(t, G, Vector<3>::Zero());
+		result.steady_hover = true;
 		return result;
 	}
 	std::shared_ptr<Polynomial<>> _pause_yaw;

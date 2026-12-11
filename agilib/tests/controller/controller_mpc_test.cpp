@@ -6,6 +6,7 @@
 
 #include "agilib/controller/mpc/mpc_params.hpp"
 #include "agilib/math/gravity.hpp"
+#include "agilib/reference/hover_reference.hpp"
 #include "agilib/simulator/quadrotor_simulator.hpp"
 #include "agilib/types/command.hpp"
 #include "agilib/types/quad_state.hpp"
@@ -246,6 +247,9 @@ namespace agi {
 // Read the installed acados matrices, not a duplicate parameter-side cache.
 class MpcRuntimeTestAccess {
 public:
+	static Vector<acados::MpcWrapper::NP> onlineParameters(MpcController& controller, int stage) {
+		return controller._wrapper._online_params.col(stage);
+	}
 	static Matrix<acados::MpcWrapper::NY, acados::MpcWrapper::NY> stage(MpcController& controller, int index) {
 		auto& wrapper = controller._wrapper;
 		Matrix<acados::MpcWrapper::NY, acados::MpcWrapper::NY> result;
@@ -262,6 +266,70 @@ public:
 	}
 };
 }  // namespace agi
+
+TEST(MPC, DisturbanceActsAcrossHorizonAndOnlyRewritesSteadyHoverTargets) {
+	using W = acados::MpcWrapper;
+	auto params = std::make_shared<MpcParameters>();
+	params->disturbance_compensation_ = true;
+	params->disturbance_hover_equilibrium_ = true;
+	MpcController controller(Quadrotor(M, L), params);
+	QuadState target;
+	target.setZero();
+	target.q(0.72);
+	HoverReference hover(target);
+	const auto sample = hover.getSetpoint(target, 0.0);
+	ASSERT_TRUE(sample.steady_hover);
+	SetpointVector reference(W::N + 1, sample), prediction;
+	const Vector<3> disturbance(0.8, -0.5, 0.35);
+	controller.setDisturbanceEstimate(disturbance);
+	ASSERT_TRUE(controller.getCommand(target, reference, &prediction));
+	const Vector<3> thrust = -GVEC - disturbance;
+	QuadState equilibrium = target;
+	for (int i = 0; i <= W::N; ++i) {
+		const auto parameters = MpcRuntimeTestAccess::onlineParameters(controller, i);
+		EXPECT_TRUE(parameters.tail<3>().isApprox(disturbance));
+		equilibrium.qx = parameters.head<4>();
+		EXPECT_TRUE(equilibrium.R().col(2).isApprox(thrust.normalized(), 1e-12));
+		EXPECT_NEAR(equilibrium.getYaw(), target.getYaw(), 1e-12);
+	}
+	for (int i = 0; i < 5; ++i) ASSERT_TRUE(controller.getCommand(equilibrium, reference, &prediction));
+	EXPECT_NEAR(prediction.front().input.collective_thrust, thrust.norm(), 1e-6);
+	EXPECT_LT(prediction.front().input.omega.norm(), 1e-6);
+	EXPECT_LT(prediction.front().state.a.norm(), 1e-6);
+	EXPECT_LT((prediction.back().state.p - target.p).norm(), 1e-6);
+	reference.back().steady_hover = false;
+	ASSERT_TRUE(controller.getCommand(target, reference, &prediction));
+	for (int i = 0; i <= W::N; ++i) {
+		const auto parameters = MpcRuntimeTestAccess::onlineParameters(controller, i);
+		EXPECT_TRUE(parameters.head<4>().isApprox(target.qx));
+		EXPECT_TRUE(parameters.tail<3>().isApprox(disturbance));
+		const Setpoint& point = prediction[i];
+		EXPECT_TRUE(point.state.a.isApprox(point.state.R().col(2) * point.input.collective_thrust + GVEC + disturbance, 1e-10));
+	}
+	ASSERT_TRUE(controller.reset(target));
+	EXPECT_TRUE(MpcRuntimeTestAccess::onlineParameters(controller, W::N).tail<3>().isZero());
+}
+
+TEST(MPC, DisabledOrInvalidDisturbanceUsesNominalDynamics) {
+	auto params = std::make_shared<MpcParameters>();
+	MpcController controller(Quadrotor(M, L), params);
+	QuadState state;
+	state.setZero();
+	SetpointVector reference{HoverReference(state).getSetpoint(state, 0.0)}, prediction;
+	auto check_nominal = [&]() {
+		ASSERT_TRUE(controller.getCommand(state, reference, &prediction));
+		EXPECT_TRUE(MpcRuntimeTestAccess::onlineParameters(controller, 0).tail<3>().isZero());
+		EXPECT_NEAR(prediction.front().input.collective_thrust, G, 1e-6);
+		EXPECT_LT(prediction.front().state.a.norm(), 1e-6);
+	};
+	controller.setDisturbanceEstimate(Vector<3>::Ones());
+	check_nominal();
+	params->disturbance_compensation_ = true;
+	ASSERT_TRUE(controller.updateParameters(params));
+	controller.setDisturbanceEstimate(Vector<3>::Ones());
+	controller.setDisturbanceEstimate(Vector<3>::Constant(NAN));
+	check_nominal();
+}
 
 TEST(MPC, RuntimeWeightsAreInstalledAtomicallyAndUsedByNextSolve) {
 	using W = acados::MpcWrapper;

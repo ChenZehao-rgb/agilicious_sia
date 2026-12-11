@@ -48,6 +48,8 @@ pilot:
         MPC:
           # Ideal rate/thrust model: no motor or inner-loop response prediction.
           timing: true
+          disturbance_compensation: false
+          disturbance_hover_equilibrium: false
           Q_pos_x: 90
           Q_pos_y: 90
           Q_pos_z: 200

@@ -8,10 +8,11 @@
 namespace agi::acados {
 
 MpcWrapper::MpcWrapper()
-        : _online_params(Vector<4>(1.0, 0.0, 0.0, 0.0).replicate(1, N + 1)),
+        : _online_params(Matrix<NP, N + 1>::Zero()),
           _lower_input_bounds(0.0, -10.0, -10.0, -4.0),
           _upper_input_bounds(30.0, 10.0, 10.0, 4.0),
           _logger("MPC wrapper") {
+	_online_params.row(0).setOnes();
 	_capsule = drone_model_acados_create_capsule();
 	if (!_capsule) throw std::runtime_error("Could not allocate acados capsule");
 	const int status = drone_model_acados_create(_capsule);
@@ -140,7 +141,9 @@ void MpcWrapper::setCostN(const Matrix<NYN, NYN>& weight, const Scalar gamma) {
 	ocp_nlp_cost_model_set(_nlp_config, _nlp_dims, _nlp_in, N, "W", mutable_weight.data());
 }
 
-void MpcWrapper::setQuaternionReference(const Vector<4>& attitude, const int i) { _online_params.col(i) = attitude; }
+void MpcWrapper::setQuaternionReference(const Vector<4>& attitude, const int i) { _online_params.col(i).head<4>() = attitude; }
+
+void MpcWrapper::setDisturbance(const Vector<3>& disturbance) { _online_params.bottomRows<3>().colwise() = disturbance; }
 
 void MpcWrapper::updateOnlineParams() {
 	for (int i = 0; i <= N; ++i) drone_model_acados_update_params(_capsule, i, _online_params.col(i).data(), NP);

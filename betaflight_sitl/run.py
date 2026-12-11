@@ -362,7 +362,8 @@ def expected_betaflight_settings(bridge_config: Path) -> Dict[str, str]:
         raise RuntimeError(f"cannot read bridge configuration {bridge_config}: {exc}") from exc
     if not isinstance(config, dict):
         raise RuntimeError(f"bridge configuration must be a mapping: {bridge_config}")
-    if "bridge" in config:
+    is_runtime_profile = "bridge" in config
+    if is_runtime_profile:
         if config.get("mode") != "sitl" or not isinstance(config["bridge"], dict):
             raise RuntimeError("Betaflight SITL requires a simulation runtime profile")
         config = config["bridge"]
@@ -412,6 +413,8 @@ def expected_betaflight_settings(bridge_config: Path) -> Dict[str, str]:
         "thr_mid": "50",
         "thr_expo": "0",
     }
+    if is_runtime_profile:
+        settings["acc_gnss_weight"] = "ON"
     # Inner-loop gains. Yaw in particular has to match this airframe's low yaw
     # authority, so keep them in the bridge configuration rather than in a
     # hand-edited EEPROM.

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "agi_ros2/control_disturbance.h"
 #include "agi_ros2/fc_control_schedule.h"
 #include "agi_ros2/msg/authority.hpp"
 #include "agi_ros2/msg/computation_status.hpp"
@@ -20,6 +21,7 @@
 #include "agi_ros2/msg/health.hpp"
 #include "agi_ros2/msg/navigation_origin.hpp"
 #include "agi_ros2/msg/output_status.hpp"
+#include "agi_ros2/msg/output_timing.hpp"
 #include "agi_ros2/srv/execute_trajectory.hpp"
 #include "agilib/pilot/hardware_pilot.hpp"
 #include "geometry_msgs/msg/point_stamped.hpp"
@@ -98,6 +100,9 @@ private:
 	std::vector<double> _geofence_max;
 	std::unique_ptr<agi::PilotParams> _params;
 	std::unique_ptr<agi::hardware::HardwarePilot> _pilot;
+	std::optional<ControlDisturbance> _disturbance;
+	bool _disturbance_valid = false;
+	agi::Vector<3> _injected_disturbance = agi::Vector<3>::Zero();
 	double _control_time = 0.0;
 	double _previous_clock;
 	double _authority_receive_time;
@@ -131,6 +136,7 @@ private:
 	rclcpp::Subscription<msg::Authority>::SharedPtr _authority_sub;
 	rclcpp::Subscription<msg::Health>::SharedPtr _health_sub;
 	rclcpp::Subscription<msg::OutputStatus>::SharedPtr _output_sub;
+	rclcpp::Subscription<msg::OutputTiming>::SharedPtr _output_timing_sub;
 	rclcpp::Publisher<msg::ControlCommand>::SharedPtr _command_pub;
 	rclcpp::Publisher<msg::ComputationStatus>::SharedPtr _computation_pub;
 	rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr _reference_pub;

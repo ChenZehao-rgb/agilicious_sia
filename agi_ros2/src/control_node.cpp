@@ -97,6 +97,17 @@ ControlNode::ControlNode()
 	        _mavlink_receiver ? agi::hardware::ReceiverPolicy::MavlinkSwitches
 	        : _fc_event_control ? agi::hardware::ReceiverPolicy::LatchedSwitches
 	                            : agi::hardware::ReceiverPolicy::FreshSamples);
+	const auto mpc = _pilot->getMpcController();
+	if (mpc && mpc->getParameters()->disturbance_compensation_) {
+		_disturbance.emplace();
+		_output_timing_sub =
+		        create_subscription<msg::OutputTiming>("output_timing", 100, [this](msg::OutputTiming::ConstSharedPtr message) {
+			        if (message->clock_id != _clock_id || message->control_session_start != _session_start) return;
+			        const double applied =
+			                _simulation_time ? stampSeconds(message->header.stamp) : message->output_finished_steady_time;
+			        _disturbance->confirm(message->command_sequence, applied, message->override_active);
+		        });
+	}
 	if (!trajectory.empty()) {
 		const auto rows = agi::trajectory_csv::readTrajectoryRows(trajectory);
 		const auto points = agi::trajectory_csv::loadTrajectory(rows, 0, agi::Vector<3>::Zero(), 0,
@@ -360,8 +371,10 @@ void ControlNode::onAuthority(msg::Authority::ConstSharedPtr message) {
 	const bool timed_modes = _mavlink_receiver || _fc_event_control;
 	if (timed_modes && session_changed) _output_fault = true;
 	if (_output_fault || (_mavlink_receiver && !message->arm_switch) || !message->auto_switch || !message->armed || message->kill ||
-	    !message->rc_link)
+	    !message->rc_link) {
+		if (_disturbance) _disturbance->reset();
 		clearPendingGoal("AUTO authorization unavailable");
+	}
 	if (session_changed) {
 		clearArmOrigin();
 		_observed_disarmed = false;
@@ -438,6 +451,7 @@ void ControlNode::onOutputStatus(msg::OutputStatus::ConstSharedPtr message) {
 	if (!_output.clock_id.empty() && (_output.session_start != message->session_start || _output.fault_count != message->fault_count)) {
 		_output_fault = true;
 	}
+	if (_disturbance && (_output_fault || (_output.override_active && !message->override_active))) _disturbance->reset();
 	_output = *message;
 	_output_receive_time = monotonicSeconds();
 }
@@ -958,6 +972,28 @@ void ControlNode::runCycle(bool computation_requested) {
 	const bool fenced = _mavlink_receiver || _fc_event_control || arm_relative.maneuver != ArmRelativeManeuver::None;
 	const agi::Vector<3> fence_min = fenced ? agi::Vector<3>(_geofence_min.data()) : agi::Vector<3>::Constant(-agi::INF);
 	const agi::Vector<3> fence_max = fenced ? agi::Vector<3>(_geofence_max.data()) : agi::Vector<3>::Constant(agi::INF);
+	if (_disturbance) {
+		// FC and real-time ROS EKF states both carry their acquisition epoch in CLOCK_MONOTONIC.
+		// A ROS /clock simulation instead uses sample and output-completion stamps in simulated time.
+		const double sample = _simulation_time    ? state.t
+		                      : _fc_event_control ? _state.fc_state_sample_steady_time
+		                                          : _state.imu_sample_steady_time;
+		const bool active = !fault && computation_requested && state.valid() && evidence.armed && evidence.auto_switch &&
+		                    !evidence.kill && output_fresh && _output.override_active &&
+		                    _output.control_session_start == _session_start &&
+		                    SafetyGate::fresh(safety_now, sample, SafetyGate::kStateMaxAge, _timing_checks) &&
+		                    SafetyGate::inputsHealthy(evidence, _navigation_policy, _observation_delay, receiver_policy);
+		if (active) {
+			_disturbance_valid =
+			        _disturbance->update(sample, state.p, state.v, state.q(), agi::Vector<3>(_state.position_variance.data()),
+			                             agi::Vector<3>(_state.velocity_variance.data()));
+		} else {
+			_disturbance->reset();
+			_disturbance_valid = false;
+		}
+		_injected_disturbance = _disturbance->disturbance();
+		_pilot->getMpcController()->setDisturbanceEstimate(_injected_disturbance);
+	}
 	const auto decision =
 	        _pilot->tick(state, evidence, _shadow_only, navigation_valid, computation_requested, goal ? &*goal : nullptr, pause,
 		             fence_min, fence_max, route ? &*route : nullptr, pause ? nullptr : trajectory, arm_relative);
@@ -1001,6 +1037,10 @@ void ControlNode::publishDecision(const agi::hardware::ControlDecision& decision
 	command.control_start_steady_time = _cycle_start_time;
 	command.control_end_steady_time = _cycle_end_time;
 	command.published_steady_time = monotonicSeconds();
+	if (_disturbance && command.permit_override) {
+		const double issued = _simulation_time ? stampSeconds(command.header.stamp) : command.published_steady_time;
+		_disturbance->issued(command.sequence, issued, decision.command.collective_thrust);
+	}
 	_command_pub->publish(command);
 	msg::ComputationStatus computation;
 	computation.header = command.header;
@@ -1050,7 +1090,12 @@ void ControlNode::publishDecision(const agi::hardware::ControlDecision& decision
 	                   evidence.solve_seconds,
 	                   static_cast<double>(_pilot->warmCycles()),
 	                   decision.permit_override ? 1.0 : 0.0,
-	                   static_cast<double>(decision.mode)};
+	                   static_cast<double>(decision.mode),
+	                   _disturbance.has_value() ? 1.0 : 0.0,
+	                   _disturbance_valid ? 1.0 : 0.0,
+	                   _injected_disturbance.x(),
+	                   _injected_disturbance.y(),
+	                   _injected_disturbance.z()};
 	_diagnostic_pub->publish(diagnostic);
 	std_msgs::msg::String status;
 	status.data = std::string(SafetyGate::name(decision.mode)) + ": " + decision.reason;

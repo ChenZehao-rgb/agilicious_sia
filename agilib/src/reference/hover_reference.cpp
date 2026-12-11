@@ -9,12 +9,12 @@ HoverReference::HoverReference(const QuadState& state, const Scalar duration)
 
 
 Setpoint HoverReference::getSetpoint(const QuadState& state, const Scalar t) {
-  Setpoint setpoint;
-  setpoint.state = start_state_;
-  setpoint.state.t = t;
-  setpoint.input = Command(t, G, Vector<3>::Zero());
-
-  return setpoint;
+	Setpoint setpoint;
+	setpoint.state = start_state_;
+	setpoint.state.t = t;
+	setpoint.input = Command(t, G, Vector<3>::Zero());
+	setpoint.steady_hover = true;
+	return setpoint;
 }
 
 }  // namespace agi

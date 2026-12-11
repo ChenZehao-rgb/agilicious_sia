@@ -40,7 +40,7 @@
 #define DRONE_MODEL_NX     10
 #define DRONE_MODEL_NZ     0
 #define DRONE_MODEL_NU     4
-#define DRONE_MODEL_NP     4
+#define DRONE_MODEL_NP     7
 #define DRONE_MODEL_NBX    0
 #define DRONE_MODEL_NBX0   10
 #define DRONE_MODEL_NBU    4

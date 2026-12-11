@@ -125,7 +125,7 @@ option(AGI_ROS2_TIMING_TESTS "Build FC delivery and control scheduling regressio
 if(AGI_ROS2_TIMING_TESTS)
   enable_testing()
   find_package(GTest REQUIRED)
-  add_executable(fc_control_timing_test tests/fc_control_timing_test.cpp tests/fc_geographic_test.cpp)
+  add_executable(fc_control_timing_test tests/fc_control_timing_test.cpp tests/fc_geographic_test.cpp tests/control_disturbance_test.cpp)
   target_include_directories(fc_control_timing_test SYSTEM PRIVATE third_party/mavlink)
   target_link_libraries(fc_control_timing_test ros2_node_common GTest::gtest_main util)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")

@@ -140,7 +140,7 @@ MPC 参数保留在 `parameter_sets.MPC`，具体模型与权重见下一节。
 ```text
 p_dot = v
 q_dot = 0.5 * q ⊗ [0, ω]
-v_dot = R(q) * [0, 0, c] + [0, 0, -9.8066]
+v_dot = R(q) * [0, 0, c] + [0, 0, -9.8066] + d_ENU
 ```
 
 控制周期仍为 10 ms，预测 20 个 50 ms 区间，总时域 1 s。acados 直接给出本周期的 `c` 和 `ω`；
@@ -166,6 +166,12 @@ CSV 原机体推力先按源质量换算为 `c_ref`；未改动原 CSV 的时间
 | `R_collective_thrust` | 输入 `c-c_ref` 的权重；其单位基于 m/s²，不能沿用单电机 N 的旧 R |
 | `R_body_rates` | 三轴 `ω-ω_ref` 权重，三元素数组 |
 | `exp_decay` | 时域阶段权重衰减，末端同样应用；1 表示不衰减 |
+| `disturbance_compensation` | 启用外部 KF 估计的 ENU 加速度扰动，单位 m/s²，默认关闭，此时 `d_ENU=0` |
+| `disturbance_hover_equilibrium` | 补偿开启且整个预测窗口均为定点悬停时，同时修正倾角与总推力参考，保留目标航向。默认关闭 |
+
+KF 使用融合位置和速度校正，以实测姿态及输出节点确认下发的推力命令预测。估计量同时包含持续外力、
+推力映射和内环跟踪误差。在仿真配置的 `pilot.pipeline.controller.parameter_sets.MPC` 中将两个开关设为
+`true` 后重新启动，即可验证完整补偿。可在 `/control_diagnostics` 查看本周期实际送入 MPC 的扰动。
 
 旧单电机 `R`、`Q_omega_*` 和 CoG 适配参数不再静默使用，加载时提示迁移。
 ROS2 两份配置和仍保留的旧入口 MPC 文件已经同步迁移；没有新增第三套运行配置。
@@ -737,8 +743,9 @@ SITL RC 100 ms、计算预算 8 ms 和 50 个连续健康预热周期保持不�
 | `/output_status` | override_active、当前 reason、保留的 last_fault、write_seconds、command_age |
 | `/reference`、`/state` | 实际采样参考和估计状态；`/ground_truth` 仅供仿真评估 |
 
-`/control_diagnostics` 保留原十个元素：控制时间、安全时间、IMU年龄、状态年龄、导航年龄、
-RC年龄、计算耗时、预热数、授权位、状态机枚举；新分析优先使用带字段名称的状态消息。
+`/control_diagnostics` 的 `data[0..9]` 依次为控制时间、安全时间、IMU 年龄、状态年龄、导航年龄、
+RC 年龄、计算耗时、预热数、授权位和状态机枚举。`data[10]`、`data[11]` 分别为扰动补偿启用位和估计有效位
+（0 或 1），`data[12..14]` 为本周期注入的东、北、上加速度（m/s²）。旧录包只包含前十项。
 硬件 `ComputationStatus.cycle_seconds` 包含控制回调内的时间对齐与决策构造，
 `OutputStatus.write_seconds` 用于区分串口写出开销；这些字段的统计需要目标机录包。
 

@@ -5,6 +5,23 @@
 
 namespace agi {
 
+namespace {
+// Keep the horizontal projection of body X on the requested heading while aligning body Z with thrust.
+Vector<4> hoverAttitude(const Vector<3>& thrust_axis, const QuadState& target) {
+	const Scalar yaw = target.getYaw();
+	const Vector<3> left(-std::sin(yaw), std::cos(yaw), 0.0);
+	Vector<3> forward = left.cross(thrust_axis);
+	if (forward.norm() < 1e-9) forward = Vector<3>(std::cos(yaw), std::sin(yaw), 0.0);
+	if (thrust_axis.z() < 0.0) forward = -forward;
+	Matrix<3> rotation;
+	rotation.col(0) = forward.normalized();
+	rotation.col(1) = thrust_axis.cross(rotation.col(0));
+	rotation.col(2) = thrust_axis;
+	const Quaternion q(rotation);
+	return Vector<4>(q.w(), q.x(), q.y(), q.z());
+}
+}  // namespace
+
 MpcController::MpcController(const Quadrotor& quad, const std::shared_ptr<MpcParameters>& params, const Scalar exec_dt)
         : ControllerBase("MPC", exec_dt), _quad(quad), _params(params) {
 	if (!updateParameters(quad, params)) throw std::invalid_argument("Invalid rates/thrust MPC configuration");
@@ -21,6 +38,16 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 
 	std::lock_guard<std::mutex> guard(_acados_mutex);
 	_timing_update.tic(); //  开始计这次控制器更新所用的时间
+	const Vector<3> disturbance = _params->disturbance_compensation_ ? _disturbance_estimate : Vector<3>::Zero();
+	const auto end = reference.begin() + std::min<std::size_t>(reference.size(), Wrapper::N + 1);
+	const bool compensate_hover = _params->disturbance_hover_equilibrium_ && !disturbance.isZero(0.0) &&
+	                              std::all_of(reference.begin(), end, [](const Setpoint& point) { return point.steady_hover; });
+	const Vector<3> hover_thrust = -GVEC - disturbance;
+	const Scalar hover_collective = hover_thrust.stableNorm();
+	if (compensate_hover && !std::isfinite(hover_collective)) {
+		_timing_update.toc();
+		return false;
+	}
 	Matrix<Wrapper::NX, Wrapper::N + 1> reference_states; //创建 10×21 的目标状态矩阵
 	Matrix<Wrapper::NU, Wrapper::N> reference_inputs; //创建 4×20 的目标输入矩阵
 	for (int i = 0; i <= Wrapper::N; ++i) {
@@ -31,6 +58,10 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 		}
 		reference_states.col(i) = setpoint.state.x.head<Wrapper::NX>(); //取第i个参考点的状态向量的前10个元素(即位置、姿态四元数、速度)作为参考状态
 		reference_states.col(i).segment<4>(Wrapper::STATEATT).normalize(); //取第i列的下标为3到6的元素(即姿态四元数)进行归一化处理
+		if (compensate_hover && hover_collective > 1e-9) {
+			reference_states.col(i).segment<4>(Wrapper::STATEATT) =
+			        hoverAttitude(hover_thrust / hover_collective, setpoint.state);
+		}
 		if (i == Wrapper::N) continue;
 		if (setpoint.input.isRatesThrust()) {
 			reference_inputs(0, i) = setpoint.input.collective_thrust;
@@ -45,8 +76,10 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 			_timing_update.toc();
 			return false;
 		}
+		if (compensate_hover) reference_inputs(0, i) = hover_collective;
 	}
 
+	_wrapper.setDisturbance(disturbance);
 	_wrapper.setReferences(reference_states.leftCols<Wrapper::N>(), reference_inputs); //将状态和输入参考值传给wrapper中的reference，13维
 	_wrapper.setReferenceN(reference_states.col(Wrapper::N));
 	Vector<Wrapper::NX> initial_state = state.x.head<Wrapper::NX>(); //从实际状态中取出前10个元素作为初始状态
@@ -94,7 +127,7 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 		setpoint.input = Command(setpoint.state.t, std::clamp(input(0), minimum, maximum), _quad.clampBodyrates(input.tail<3>())); //从wrapper中取出第i个预测状态和输入，构造setpoint
 		// No single-rotor command is fabricated: the flight controller owns allocation.
 		setpoint.state.w = setpoint.input.omega;
-		setpoint.state.a = setpoint.state.R().col(2) * setpoint.input.collective_thrust + GVEC;
+		setpoint.state.a = setpoint.state.R().col(2) * setpoint.input.collective_thrust + GVEC + disturbance;
 		if (i + 1 < Wrapper::N) {
 			setpoint.state.tau = (_wrapper.getInput(i + 1).tail<3>() - input.tail<3>()) / pred_dt_;
 		}
@@ -116,6 +149,8 @@ bool MpcController::reset(const QuadState& state) {
 
 bool MpcController::reset(const Vector<Wrapper::NX>& state) {
 	std::lock_guard<std::mutex> guard(_acados_mutex);
+	_disturbance_estimate.setZero();
+	_wrapper.setDisturbance(_disturbance_estimate);
 	_wrapper.setInitialState(state);
 	_wrapper.setReferences(state.replicate(1, Wrapper::N), _hover_input.replicate(1, Wrapper::N));
 	_wrapper.setReferenceN(state);
@@ -123,6 +158,11 @@ bool MpcController::reset(const Vector<Wrapper::NX>& state) {
 	_wrapper.setInputsPred(_hover_input.replicate(1, Wrapper::N));
 	_reset_pending = _wrapper.update(state) != acados::ACADOS_SUCCESS;
 	return !_reset_pending;
+}
+
+void MpcController::setDisturbanceEstimate(const Vector<3>& disturbance) {
+	std::lock_guard<std::mutex> guard(_acados_mutex);
+	_disturbance_estimate = disturbance.allFinite() && _params->disturbance_compensation_ ? disturbance : Vector<3>::Zero();
 }
 
 void MpcController::logTiming() const {
@@ -168,6 +208,7 @@ bool MpcController::updateParameters(const std::shared_ptr<MpcParameters>& param
 	auto installed = std::make_shared<MpcParameters>(*params);
 	_wrapper.setCosts(stages);
 	_wrapper.setCostN(terminal);
+	if (!params->disturbance_compensation_) _disturbance_estimate.setZero();
 	_params = std::move(installed);
 	return true;
 }

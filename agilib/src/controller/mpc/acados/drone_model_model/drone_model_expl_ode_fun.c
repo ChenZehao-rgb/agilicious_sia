@@ -32,6 +32,7 @@ extern "C" {
 #define casadi_f0 CASADI_PREFIX(f0)
 #define casadi_s0 CASADI_PREFIX(s0)
 #define casadi_s1 CASADI_PREFIX(s1)
+#define casadi_s2 CASADI_PREFIX(s2)
 
 /* Symbol visibility in DLLs */
 #ifndef CASADI_SYMBOL_EXPORT
@@ -50,8 +51,9 @@ extern "C" {
 
 static const casadi_int casadi_s0[14] = {10, 1, 0, 10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
 static const casadi_int casadi_s1[8] = {4, 1, 0, 4, 0, 1, 2, 3};
+static const casadi_int casadi_s2[11] = {7, 1, 0, 7, 0, 1, 2, 3, 4, 5, 6};
 
-/* drone_model_expl_ode_fun:(i0[10],i1[4],i2[4])->(o0[10]) */
+/* drone_model_expl_ode_fun:(i0[10],i1[4],i2[7])->(o0[10]) */
 static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw, casadi_real* w, int mem) {
   casadi_real a0, a1, a10, a2, a3, a4, a5, a6, a7, a8, a9;
   a0=arg[0]? arg[0][7] : 0;
@@ -109,6 +111,8 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   a10=(a0*a4);
   a9=(a9+a10);
   a5=(a5+a9);
+  a9=arg[2]? arg[2][4] : 0;
+  a5=(a5+a9);
   if (res[0]!=0) res[0][7]=a5;
   a5=(a7*a4);
   a9=(a3*a8);
@@ -116,6 +120,8 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   a9=(a2*a6);
   a10=(a0*a1);
   a9=(a9-a10);
+  a5=(a5+a9);
+  a9=arg[2]? arg[2][5] : 0;
   a5=(a5+a9);
   if (res[0]!=0) res[0][8]=a5;
   a7=(a7*a6);
@@ -126,6 +132,8 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   a2=(a2+a8);
   a7=(a7-a2);
   a2=-9.8065999999999995e+00;
+  a7=(a7+a2);
+  a2=arg[2]? arg[2][6] : 0;
   a7=(a7+a2);
   if (res[0]!=0) res[0][9]=a7;
   return 0;
@@ -189,7 +197,7 @@ CASADI_SYMBOL_EXPORT const casadi_int* drone_model_expl_ode_fun_sparsity_in(casa
   switch (i) {
     case 0: return casadi_s0;
     case 1: return casadi_s1;
-    case 2: return casadi_s1;
+    case 2: return casadi_s2;
     default: return 0;
   }
 }

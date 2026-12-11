@@ -240,3 +240,29 @@ betaflight不会查找估计池中的imu预测值，当gps数据到达，直接�
 ![alt text](image-6.png)
 
 ![alt text](image-7.png)
+
+### 仿真启动命令
+#### betaflight编译
+直接使用gazebo真值姿态
+
+make -j4 TARGET=SITL EXTRA_FLAGS='-DUSE_TELEMETRY -DUSE_TELEMETRY_MAVLINK -DSITL_ATTITUDE_DIRECT'
+
+#### 虚拟遥控器
+
+```bash
+ros2 topic echo /status
+# 在另一终端逐项执行：
+ros2 param set /sim_rc kill false
+# 等 Betaflight 启动校准完成，AUTO 保持 false，低油门 ARM。
+ros2 param set /sim_rc armed true
+# fc_fused 在 ARM 后才具备水平融合；检查 /fused_state.fc_state_valid 和控制预热。
+ros2 param set /sim_rc throttle 1420  # 仅当前仿真模型示例，不是实机油门
+# 到达合适高度，确认 AUTO_STANDBY 后：
+ros2 param set /sim_rc auto_switch true
+# 撤销时先设好人工油门，再 AUTO low；KILL：
+ros2 param set /sim_rc kill true
+```
+
+#### 一键启动的ui终端
+
+ros2 run agi_ros2 ground_station_telemetry.py --ros-args -p runtime_mode:=simulation

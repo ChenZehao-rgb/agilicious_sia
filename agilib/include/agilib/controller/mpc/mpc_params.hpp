@@ -15,6 +15,8 @@ struct MpcParameters : public ParameterBase {
 	bool valid() const override;
 
 	bool timing_;
+	bool disturbance_compensation_ = false;
+	bool disturbance_hover_equilibrium_ = false;
 	Vector<3> Q_pos_;
 	Vector<3> Q_att_;
 	Vector<3> Q_vel_;

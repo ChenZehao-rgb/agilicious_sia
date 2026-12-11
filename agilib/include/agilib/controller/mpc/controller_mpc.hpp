@@ -23,6 +23,8 @@ public:
 	bool getCommand(const QuadState& state, const SetpointVector& reference, SetpointVector* const setpoints) override;
 	bool reset();
 	bool reset(const QuadState& state);
+	// Additive world-frame acceleration in m/s². A nonfinite estimate clears compensation.
+	void setDisturbanceEstimate(const Vector<3>& disturbance);
 	bool updateParameters(const Quadrotor& quad, const std::shared_ptr<MpcParameters>& params);
 	bool updateParameters(const Quadrotor& quad);
 	bool updateParameters(const std::shared_ptr<MpcParameters>& params);
@@ -39,6 +41,7 @@ private:
 	std::shared_ptr<MpcParameters> _params;
 	Wrapper _wrapper;
 	std::mutex _acados_mutex;
+	Vector<3> _disturbance_estimate = Vector<3>::Zero();
 	bool _reset_pending = false;
 	Timer _timing_solver{"Solver"};
 	Timer _timing_update{"Update"};

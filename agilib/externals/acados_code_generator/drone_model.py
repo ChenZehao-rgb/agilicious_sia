@@ -2,7 +2,7 @@
 
 State: [position_ENU(3), quaternion_wxyz_body_to_world(4), velocity_ENU(3)].
 Input: [collective_acceleration_m_s2, body_rate_FLU_rad_s(3)].
-Only the reference quaternion is an online model parameter. The downstream
+Online parameters are the reference quaternion and an ENU acceleration disturbance. The downstream
 flight controller is assumed to track body-rate and collective commands
 instantaneously; no measured motor or closed-loop delay is claimed here.
 """
@@ -57,17 +57,18 @@ def drone_model():
     collective = ca.SX.sym("collective_acceleration")
     bodyrates = ca.SX.sym("bodyrates", 3)
     reference_attitude = ca.SX.sym("reference_attitude", 4)
+    disturbance = ca.SX.sym("disturbance_enu", 3)
 
     model.x = ca.vertcat(position, attitude, velocity)
     model.xdot = ca.SX.sym("state_derivative", 10)
     model.u = ca.vertcat(collective, bodyrates)
     model.z = ca.SX.sym("algebraic", 0)
-    model.p = reference_attitude
+    model.p = ca.vertcat(reference_attitude, disturbance)
     model.f_expl_expr = ca.vertcat(
         velocity,
         0.5 * quat_mult(attitude, ca.vertcat(0, bodyrates)),
         rotate_quat(attitude, ca.vertcat(0, 0, collective))
-        + ca.DM([0.0, 0.0, -GRAVITY]),
+        + ca.DM([0.0, 0.0, -GRAVITY]) + disturbance,
     )
     model.f_impl_expr = model.xdot - model.f_expl_expr
     state_residual = ca.vertcat(position, quat_error(attitude, reference_attitude), velocity)
@@ -80,7 +81,7 @@ def acados_settings(N=HORIZON_STEPS, Tf=HORIZON_SECONDS):
     ocp = AcadosOcp()
     ocp.model = drone_model()
     ocp.dims.N = N
-    ocp.parameter_values = np.array([1.0, 0.0, 0.0, 0.0])
+    ocp.parameter_values = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
     # Generation defaults only. Runtime configuration replaces all four bounds.
     # The first bound is T/m in m/s^2; the remaining three are body rates in rad/s.
@@ -108,23 +109,27 @@ def acados_settings(N=HORIZON_STEPS, Tf=HORIZON_SECONDS):
 
 def check_model(model):
     """Check physical units, quaternion kinematics and cost dimensions before copying C."""
-    assert (model.x.size1(), model.u.size1(), model.p.size1()) == (10, 4, 4)
+    assert (model.x.size1(), model.u.size1(), model.p.size1()) == (10, 4, 7)
     assert (model.cost_y_expr.size1(), model.cost_y_expr_e.size1()) == (13, 9)
-    dynamics = ca.Function("check_dynamics", [model.x, model.u], [model.f_expl_expr])
+    dynamics = ca.Function("check_dynamics", [model.x, model.u, model.p], [model.f_expl_expr])
+    parameters = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     state = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     hover = np.array([GRAVITY, 0.0, 0.0, 0.0])
-    np.testing.assert_allclose(np.array(dynamics(state, hover)).ravel(), np.zeros(10), atol=1e-12)
+    np.testing.assert_allclose(np.array(dynamics(state, hover, parameters)).ravel(), np.zeros(10), atol=1e-12)
     rotating = hover.copy()
     rotating[3] = 2.0
     expected = np.zeros(10)
     expected[6] = 1.0
-    np.testing.assert_allclose(np.array(dynamics(state, rotating)).ravel(), expected, atol=1e-12)
+    np.testing.assert_allclose(np.array(dynamics(state, rotating, parameters)).ravel(), expected, atol=1e-12)
     pitch = 0.2
     state[3:7] = [np.cos(pitch / 2), 0.0, np.sin(pitch / 2), 0.0]
     expected[6] = 0.0
     expected[7:10] = [GRAVITY * np.sin(pitch), 0.0, GRAVITY * (np.cos(pitch) - 1.0)]
-    np.testing.assert_allclose(np.array(dynamics(state, hover)).ravel(), expected, atol=1e-12)
-    print("Model checks passed: NX=10 NU=4 NP=4 NY=13 NYN=9; hover, yaw rate, tilted thrust.")
+    np.testing.assert_allclose(np.array(dynamics(state, hover, parameters)).ravel(), expected, atol=1e-12)
+    parameters[4:] = [0.4, -0.6, 0.3]
+    expected[7:10] += parameters[4:]
+    np.testing.assert_allclose(np.array(dynamics(state, hover, parameters)).ravel(), expected, atol=1e-12)
+    print("Model checks passed: NX=10 NU=4 NP=7 NY=13 NYN=9; hover, yaw rate, tilted thrust and ENU disturbance.")
 
 
 def check_solver(solver):

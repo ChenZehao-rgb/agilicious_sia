@@ -34,6 +34,7 @@ extern "C" {
 #define casadi_s1 CASADI_PREFIX(s1)
 #define casadi_s2 CASADI_PREFIX(s2)
 #define casadi_s3 CASADI_PREFIX(s3)
+#define casadi_s4 CASADI_PREFIX(s4)
 #define casadi_sq CASADI_PREFIX(sq)
 
 /* Symbol visibility in DLLs */
@@ -57,8 +58,9 @@ static const casadi_int casadi_s0[14] = {10, 1, 0, 10, 0, 1, 2, 3, 4, 5, 6, 7, 8
 static const casadi_int casadi_s1[113] = {10, 10, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
 static const casadi_int casadi_s2[47] = {10, 4, 0, 10, 20, 30, 40, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
 static const casadi_int casadi_s3[8] = {4, 1, 0, 4, 0, 1, 2, 3};
+static const casadi_int casadi_s4[11] = {7, 1, 0, 7, 0, 1, 2, 3, 4, 5, 6};
 
-/* drone_model_expl_vde_forw:(i0[10],i1[10x10],i2[10x4],i3[4],i4[4])->(o0[10],o1[10x10],o2[10x4]) */
+/* drone_model_expl_vde_forw:(i0[10],i1[10x10],i2[10x4],i3[4],i4[7])->(o0[10],o1[10x10],o2[10x4]) */
 static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw, casadi_real* w, int mem) {
   casadi_real a0, a1, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a2, a20, a21, a22, a23, a24, a25, a3, a4, a5, a6, a7, a8, a9;
   a0=arg[0]? arg[0][7] : 0;
@@ -116,6 +118,8 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   a15=(a14*a4);
   a13=(a13+a15);
   a10=(a10+a13);
+  a13=arg[4]? arg[4][4] : 0;
+  a10=(a10+a13);
   if (res[0]!=0) res[0][7]=a10;
   a10=(a9*a4);
   a13=(a3*a12);
@@ -123,6 +127,8 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   a13=(a11*a6);
   a15=(a14*a1);
   a13=(a13-a15);
+  a10=(a10+a13);
+  a13=arg[4]? arg[4][5] : 0;
   a10=(a10+a13);
   if (res[0]!=0) res[0][8]=a10;
   a10=(a9*a6);
@@ -133,6 +139,8 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   a13=(a13+a15);
   a10=(a10-a13);
   a13=-9.8065999999999995e+00;
+  a10=(a10+a13);
+  a13=arg[4]? arg[4][6] : 0;
   a10=(a10+a13);
   if (res[0]!=0) res[0][9]=a10;
   a10=arg[1]? arg[1][7] : 0;
@@ -1524,7 +1532,7 @@ CASADI_SYMBOL_EXPORT const casadi_int* drone_model_expl_vde_forw_sparsity_in(cas
     case 1: return casadi_s1;
     case 2: return casadi_s2;
     case 3: return casadi_s3;
-    case 4: return casadi_s3;
+    case 4: return casadi_s4;
     default: return 0;
   }
 }

@@ -4,8 +4,8 @@ The checked-in solver uses an **ideal flight-controller inner loop**:
 
 - State `x = [p_ENU(3), q_wxyz_body_to_world(4), v_ENU(3)]`, `NX=10`.
 - Control `u = [c, omega_FLU(3)]`, `NU=4`, where `c = total_thrust / mass` is in m/s² and rates are in rad/s.
-- Dynamics: `p_dot=v`, `q_dot=0.5*q*[0,omega]`, `v_dot=R(q)*[0,0,c]+[0,0,-9.8066]`.
-- The only online parameter is the reference quaternion: `NP=4`.
+- Dynamics: `p_dot=v`, `q_dot=0.5*q*[0,omega]`, `v_dot=R(q)*[0,0,c]+[0,0,-9.8066]+d_ENU`.
+- Online parameters are `[q_ref(4), d_ENU(3)]`, `NP=7`. The additive acceleration in m/s² defaults to zero.
 - Cost residual `[p(3), attitude_error(3), v(3), c, omega(3)]`: `NY=13`, terminal `NYN=9`.
 - The 20 control intervals cover 1 second. All four control components have runtime bounds; only the initial state is fixed.
 

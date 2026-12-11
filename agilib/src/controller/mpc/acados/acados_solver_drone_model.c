@@ -302,7 +302,7 @@ void drone_model_acados_create_3_create_and_set_functions(drone_model_solver_cap
         capsule->__CAPSULE_FNC__.casadi_sparsity_in = & __MODEL_BASE_FNC__ ## _sparsity_in; \
         capsule->__CAPSULE_FNC__.casadi_sparsity_out = & __MODEL_BASE_FNC__ ## _sparsity_out; \
         capsule->__CAPSULE_FNC__.casadi_work = & __MODEL_BASE_FNC__ ## _work; \
-        external_function_param_casadi_create(&capsule->__CAPSULE_FNC__ , 4); \
+        external_function_param_casadi_create(&capsule->__CAPSULE_FNC__ , 7); \
     }while(false)
 
 
@@ -804,7 +804,7 @@ int drone_model_acados_update_params(drone_model_solver_capsule* capsule, int st
 {
     int solver_status = 0;
 
-    int casadi_np = 4;
+    int casadi_np = 7;
     if (casadi_np != np) {
         printf("acados_update_params: trying to set %i parameters for external functions."
             " External function has %i parameters. Exiting.\n", np, casadi_np);

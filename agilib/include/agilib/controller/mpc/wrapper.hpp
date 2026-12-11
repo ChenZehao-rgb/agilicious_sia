@@ -35,7 +35,7 @@ public:
 	static constexpr int NYN = DRONE_MODEL_NYN;
 	static constexpr int N = DRONE_MODEL_N;
 	static constexpr int NQ = NY - NU;
-	static_assert(NX == 10 && NU == 4 && NP == 4 && NY == 13 && NYN == 9 && NBX == 0 && NBU == 4,
+	static_assert(NX == 10 && NU == 4 && NP == 7 && NY == 13 && NYN == 9 && NBX == 0 && NBU == 4,
 	              "Regenerate the collective-thrust/body-rate acados solver before building");
 
 	enum INPUTCONSTR : int { COLLECTIVE = 0, OMEGA_X = 1, OMEGA_Y = 2, OMEGA_Z = 3 };
@@ -43,6 +43,7 @@ public:
 	enum REFIDX : int { REFPOS = 0, REFATT = 3, REFVEL = 6, REFU = 9 };
 
 	void setInitialState(const Vector<NX>& state);
+	void setDisturbance(const Vector<3>& disturbance);
 	int update(const Vector<NX>& state);
 	void setBodyRateConstraints(const Vector<3>& lower_bound, const Vector<3>& upper_bound);
 	void setThrustConstraints(Scalar lower_bound, Scalar upper_bound);

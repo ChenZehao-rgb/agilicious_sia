@@ -32,6 +32,8 @@ bool MpcParameters::load(const Yaml& node) {
 		}
 	}
 	node["timing"].getIfDefined(timing_);
+	node["disturbance_compensation"].getIfDefined(disturbance_compensation_);
+	node["disturbance_hover_equilibrium"].getIfDefined(disturbance_hover_equilibrium_);
 	Q_pos_(0) = node["Q_pos_x"].as<Scalar>();
 	Q_pos_(1) = node["Q_pos_y"].as<Scalar>();
 	Q_pos_(2) = node["Q_pos_z"].as<Scalar>();
@@ -58,6 +60,8 @@ bool MpcParameters::valid() const {
 std::ostream& operator<<(std::ostream& os, const MpcParameters& params) {
 	return os << "Rate/thrust MPC Parameters\n"
 	          << "timing: " << params.timing_ << '\n'
+	          << "disturbance_compensation: " << params.disturbance_compensation_ << '\n'
+	          << "disturbance_hover_equilibrium: " << params.disturbance_hover_equilibrium_ << '\n'
 	          << "Q_pos: " << params.Q_pos_.transpose() << '\n'
 	          << "Q_att: " << params.Q_att_.transpose() << '\n'
 	          << "Q_vel: " << params.Q_vel_.transpose() << '\n'

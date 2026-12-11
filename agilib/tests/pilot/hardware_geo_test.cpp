@@ -188,12 +188,15 @@ TEST(CapturedOnlineReference, CruiseProfilesRespectBoundariesLimitsAndQueryOrder
 		const Vector<3> target(test.distance, 0, 1);
 		auto reference = std::make_shared<CapturedReference>();
 		reference->capture(state, state.t, false);
+		EXPECT_TRUE(reference->getSetpoint(state, state.t).steady_hover);
 		ASSERT_TRUE(reference->goToPosition(target, state.t, 2, 1, .5));
 		ASSERT_TRUE(reference->hasOnlineTarget());
 		EXPECT_FALSE(reference->isHover());
 		EXPECT_TRUE(reference->onlineEndpoint().isApprox(target));
 		const double ta = test.acceleration_time, tc = test.cruise_time;
 		const double duration = 2 * ta + tc;
+		EXPECT_FALSE(reference->getSetpoint(state, state.t + duration - 1e-6).steady_hover);
+		EXPECT_TRUE(reference->getSetpoint(state, state.t + duration + 1e-6).steady_hover);
 		EXPECT_TRUE(reference->movingAt(state.t + duration - 1e-6));
 		EXPECT_FALSE(reference->movingAt(state.t + duration + 1e-6));
 		for (int i = 0; i <= 1000; ++i) {
