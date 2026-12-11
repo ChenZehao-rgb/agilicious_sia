@@ -100,7 +100,14 @@ public:
 			throw std::invalid_argument(message.str());
 		}
 		agi::Quadrotor quad;
-		if (!quad.loadRatesThrust(model)) {
+		if (_controller_type == "MPC") {
+			if (!quad.loadRotorThrust(model)) {
+				throw std::invalid_argument(
+				        "Rotor MPC requires mass, omega_max, thrust limits, rotor geometry, diagonal inertia "
+				        "and kappa in " +
+				        filename());
+			}
+		} else if (!quad.loadRatesThrust(model)) {
 			throw std::invalid_argument("Rate/thrust control requires measured mass, omega_max and thrust_min/max in " +
 			                            filename());
 		}
@@ -146,7 +153,7 @@ inline std::optional<RuntimeConfig> loadRuntimeConfig(rclcpp::Node& node, const 
 	}
 	RCLCPP_INFO(node.get_logger(), "Runtime configuration: %s (mode=%s, controller=%s, model=%s)", config.filename().c_str(),
 	            mode.c_str(), config.controllerType().c_str(),
-	            config.controllerType() == "MPC" ? "ideal_rate_thrust" : "geometric_rate_thrust");
+	            config.controllerType() == "MPC" ? "single_rotor_thrust" : "geometric_rate_thrust");
 	return config;
 }
 

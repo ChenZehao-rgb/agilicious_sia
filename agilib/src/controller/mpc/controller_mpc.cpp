@@ -24,11 +24,11 @@ Vector<4> hoverAttitude(const Vector<3>& thrust_axis, const QuadState& target) {
 
 MpcController::MpcController(const Quadrotor& quad, const std::shared_ptr<MpcParameters>& params, const Scalar exec_dt)
         : ControllerBase("MPC", exec_dt), _quad(quad), _params(params) {
-	if (!updateParameters(quad, params)) throw std::invalid_argument("Invalid rates/thrust MPC configuration");
+	if (!updateParameters(quad, params)) throw std::invalid_argument("Invalid rotor-thrust MPC configuration");
 	pred_dt_ = _wrapper.getDt();
 	horizon_length_ = Wrapper::N + 1;
 	logger_.advertisePublishingVariable("timing_update_ms");
-	if (!reset()) throw std::runtime_error("Rates/thrust MPC initial solve failed");
+	if (!reset()) throw std::runtime_error("Rotor-thrust MPC initial solve failed");
 }
 
 bool MpcController::getCommand(const QuadState& state, const SetpointVector& reference, SetpointVector* const setpoints) {
@@ -37,52 +37,54 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 	if (!state.valid() || reference.empty() || std::abs(state.qx.norm() - 1.0) > 0.01) return false;
 
 	std::lock_guard<std::mutex> guard(_acados_mutex);
-	_timing_update.tic(); //  开始计这次控制器更新所用的时间
+	_timing_update.tic();
 	const Vector<3> disturbance = _params->disturbance_compensation_ ? _disturbance_estimate : Vector<3>::Zero();
 	const auto end = reference.begin() + std::min<std::size_t>(reference.size(), Wrapper::N + 1);
 	const bool compensate_hover = _params->disturbance_hover_equilibrium_ && !disturbance.isZero(0.0) &&
 	                              std::all_of(reference.begin(), end, [](const Setpoint& point) { return point.steady_hover; });
 	const Vector<3> hover_thrust = -GVEC - disturbance;
 	const Scalar hover_collective = hover_thrust.stableNorm();
-	if (compensate_hover && !std::isfinite(hover_collective)) {
+	const Vector<4> compensated_forces = _hover_input * (hover_collective / G);
+	if (compensate_hover && !compensated_forces.allFinite()) {
 		_timing_update.toc();
 		return false;
 	}
-	Matrix<Wrapper::NX, Wrapper::N + 1> reference_states; //创建 10×21 的目标状态矩阵
-	Matrix<Wrapper::NU, Wrapper::N> reference_inputs; //创建 4×20 的目标输入矩阵
+	Matrix<Wrapper::NX, Wrapper::N + 1> reference_states;
+	Matrix<Wrapper::NU, Wrapper::N> reference_inputs;
 	for (int i = 0; i <= Wrapper::N; ++i) {
 		const Setpoint& setpoint = reference[std::min<std::size_t>(i, reference.size() - 1)];
-		if (!setpoint.state.valid() || std::abs(setpoint.state.qx.norm() - 1.0) > 0.01 || !setpoint.input.valid()) {
+		if (!setpoint.state.valid() || std::abs(setpoint.state.qx.norm() - 1.0) > 0.01 ||
+		    (i < Wrapper::N && !setpoint.input.valid())) {
 			_timing_update.toc();
 			return false;
 		}
-		reference_states.col(i) = setpoint.state.x.head<Wrapper::NX>(); //取第i个参考点的状态向量的前10个元素(即位置、姿态四元数、速度)作为参考状态
-		reference_states.col(i).segment<4>(Wrapper::STATEATT).normalize(); //取第i列的下标为3到6的元素(即姿态四元数)进行归一化处理
+		reference_states.col(i) = setpoint.state.x.head<Wrapper::NX>();
+		reference_states.col(i).segment<4>(Wrapper::STATEATT).normalize();
+		if (setpoint.input.isRatesThrust() && !setpoint.input.isSingleRotorThrusts()) {
+			reference_states.col(i).tail<3>() = setpoint.input.omega;
+		}
 		if (compensate_hover && hover_collective > 1e-9) {
 			reference_states.col(i).segment<4>(Wrapper::STATEATT) =
 			        hoverAttitude(hover_thrust / hover_collective, setpoint.state);
 		}
 		if (i == Wrapper::N) continue;
-		if (setpoint.input.isRatesThrust()) {
-			reference_inputs(0, i) = setpoint.input.collective_thrust;
-			reference_inputs.col(i).tail<3>() = setpoint.input.omega;
+		if (setpoint.input.isSingleRotorThrusts()) {
+			reference_inputs.col(i) = setpoint.input.thrusts;
 		} else {
-			// Legacy rotor-force references belong to this quadrotor. CSV loading
-			// already converts source-vehicle forces to mass-normalized commands.
-			reference_inputs(0, i) = setpoint.input.thrusts.sum() / _quad.m_;
-			reference_inputs.col(i).tail<3>() = setpoint.state.w;
+			// CSV and online trajectories supply acceleration in m/s². Allocate on the target airframe.
+			reference_inputs.col(i) = _hover_input * (setpoint.input.collective_thrust / G);
 		}
-		if (reference_inputs(0, i) < 0.0 || !reference_inputs.col(i).allFinite()) {
+		if (!reference_inputs.col(i).allFinite() || (reference_inputs.col(i).array() < 0.0).any()) {
 			_timing_update.toc();
 			return false;
 		}
-		if (compensate_hover) reference_inputs(0, i) = hover_collective;
+		if (compensate_hover) reference_inputs.col(i) = compensated_forces;
 	}
 
 	_wrapper.setDisturbance(disturbance);
-	_wrapper.setReferences(reference_states.leftCols<Wrapper::N>(), reference_inputs); //将状态和输入参考值传给wrapper中的reference，13维
+	_wrapper.setReferences(reference_states.leftCols<Wrapper::N>(), reference_inputs);
 	_wrapper.setReferenceN(reference_states.col(Wrapper::N));
-	Vector<Wrapper::NX> initial_state = state.x.head<Wrapper::NX>(); //从实际状态中取出前10个元素作为初始状态
+	Vector<Wrapper::NX> initial_state = state.x.head<Wrapper::NX>();
 	initial_state.segment<4>(Wrapper::STATEATT).normalize();
 	if (_reset_pending) {
 		// A failed iterate must not poison subsequent warmup. Recovery still has
@@ -92,11 +94,11 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 		_reset_pending = false;
 	}
 	_timing_solver.tic();
-	const int status = _wrapper.update(initial_state); //将初始状态传给wrapper，进行MPC求解，返回求解状态
+	const int status = _wrapper.update(initial_state);
 	_timing_solver.toc();
 	if (status != acados::ACADOS_SUCCESS || !_wrapper.getStates().allFinite() || !_wrapper.getInputs().allFinite()) {
 		_reset_pending = true;
-		logger_.error("Rates/thrust MPC solve failed (acados status %d)", status);
+		logger_.error("Rotor-thrust MPC solve failed (acados status %d)", status);
 		_timing_update.toc();
 		return false;
 	}
@@ -105,34 +107,31 @@ bool MpcController::getCommand(const QuadState& state, const SetpointVector& ref
 	prediction.reserve(Wrapper::N + 1);
 	for (int i = 0; i <= Wrapper::N; ++i) {
 		const Vector<Wrapper::NU> input = _wrapper.getInput(std::min(i, Wrapper::N - 1));
-		// Reject material constraint violations; clamp only numerical solver tolerance.
-		const Scalar minimum = 4.0 * _quad.thrust_min_ / _quad.m_;
-		const Scalar maximum = 4.0 * _quad.thrust_max_ / _quad.m_;
-		if (input(0) < minimum - 1e-5 || input(0) > maximum + 1e-5 ||
-		    (input.tail<3>().array().abs() > _quad.omega_max_.array() + 1e-5).any()) {
-			_reset_pending = true;
-			_timing_update.toc();
-			return false;
-		}
 		Setpoint setpoint;
 		setpoint.state.setZero();
 		setpoint.state.t = state.t + i * pred_dt_;
 		setpoint.state.x.head<Wrapper::NX>() = _wrapper.getState(i);
-		if (setpoint.state.qx.norm() < 1e-6) {
+		// Node zero is the measurement. Rate bounds apply to future states.
+		if (setpoint.state.qx.norm() < 1e-6 || (input.array() < _quad.thrust_min_ - 1e-5).any() ||
+		    (input.array() > _quad.thrust_max_ + 1e-5).any() ||
+		    (i > 0 && (setpoint.state.w.array().abs() > _quad.omega_max_.array() + 1e-5).any())) {
 			_reset_pending = true;
 			_timing_update.toc();
 			return false;
 		}
 		setpoint.state.qx.normalize();
-		setpoint.input = Command(setpoint.state.t, std::clamp(input(0), minimum, maximum), _quad.clampBodyrates(input.tail<3>())); //从wrapper中取出第i个预测状态和输入，构造setpoint
-		// No single-rotor command is fabricated: the flight controller owns allocation.
-		setpoint.state.w = setpoint.input.omega;
-		setpoint.state.a = setpoint.state.R().col(2) * setpoint.input.collective_thrust + GVEC + disturbance;
-		if (i + 1 < Wrapper::N) {
-			setpoint.state.tau = (_wrapper.getInput(i + 1).tail<3>() - input.tail<3>()) / pred_dt_;
-		}
+		setpoint.input = Command(setpoint.state.t, _quad.clampThrust(input));
+		setpoint.input.collective_thrust = setpoint.input.thrusts.sum() / _quad.m_;
+		setpoint.input.omega = _quad.clampBodyrates(setpoint.state.w);
+		const Matrix<3> rotation = setpoint.state.R();
+		setpoint.state.a = rotation.col(2) * setpoint.input.collective_thrust + GVEC + disturbance -
+		                   rotation * _quad.aeroForceBody(rotation.transpose() * setpoint.state.v) / _quad.m_;
+		const Vector<3> torque = (_quad.getAllocationMatrix() * setpoint.input.thrusts).tail<3>();
+		setpoint.state.tau = _quad.J_inv_ * (torque - setpoint.state.w.cross(_quad.J_ * setpoint.state.w));
 		prediction.push_back(setpoint);
 	}
+	// The first optimized forces advance omega from the measured node to node one.
+	prediction.front().input.omega = prediction[1].input.omega;
 	setpoints->swap(prediction);
 	_timing_update.toc();
 	return true;
@@ -176,17 +175,18 @@ void MpcController::printTiming() const {
 }
 
 bool MpcController::updateParameters(const Quadrotor& quad, const std::shared_ptr<MpcParameters>& params) {
-	if (!quad.validRatesThrust() || !params || !params->valid()) return false;
+	if (!quad.validRotorThrust() || !params || !params->valid()) return false;
 	return updateParameters(quad) && updateParameters(params);
 }
 
-// 设置物理模型限制
 bool MpcController::updateParameters(const Quadrotor& quad) {
-	if (!quad.validRatesThrust()) return false;
+	if (!quad.validRotorThrust()) return false;
+	const Vector<4> hover = quad.getAllocationMatrix().fullPivLu().solve(Vector<4>(quad.m_ * G, 0.0, 0.0, 0.0));
+	if (!hover.allFinite()) return false;
 	std::lock_guard<std::mutex> guard(_acados_mutex);
 	_quad = quad;
-	_wrapper.setBodyRateConstraints(-quad.omega_max_, quad.omega_max_);
-	_wrapper.setThrustConstraints(4.0 * quad.thrust_min_ / quad.m_, 4.0 * quad.thrust_max_ / quad.m_);
+	_hover_input = hover;
+	_wrapper.setQuadrotor(quad);
 	return true;
 }
 
@@ -194,7 +194,7 @@ bool MpcController::updateParameters(const std::shared_ptr<MpcParameters>& param
 	if (!params || !params->valid()) return false;
 	std::lock_guard<std::mutex> guard(_acados_mutex);
 	const Matrix<Wrapper::NQ, Wrapper::NQ> Q =
-	        (Vector<Wrapper::NQ>() << params->Q_pos_, params->Q_att_, params->Q_vel_).finished().asDiagonal();
+	        (Vector<Wrapper::NQ>() << params->Q_pos_, params->Q_att_, params->Q_vel_, params->Q_omega_).finished().asDiagonal();
 	Matrix<Wrapper::NY, Wrapper::NY> W = Matrix<Wrapper::NY, Wrapper::NY>::Zero();
 	W.topLeftCorner<Wrapper::NQ, Wrapper::NQ>() = Q;
 	W.bottomRightCorner<Wrapper::NU, Wrapper::NU>() = params->R_.asDiagonal();

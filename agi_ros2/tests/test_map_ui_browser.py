@@ -152,8 +152,8 @@ from rcl_interfaces.srv import GetParameters, SetParametersAtomically
 from rclpy.parameter import Parameter
 runtime_values = dict(mode='sitl', controller_type='MPC', clock_id=s.clock_id, control_session_start=10.,
                       go_to_pose_max_vel=2., go_to_pose_max_acc=1., Q_pos_x=50., Q_pos_y=50., Q_pos_z=100.,
-                      Q_att_x=10., Q_att_y=10., Q_att_z=50., Q_vel=[7.,7.,5.5], R_collective_thrust=1.,
-                      R_body_rates=[100.,100.,100.], exp_decay=1.)
+                      Q_att_x=10., Q_att_y=10., Q_att_z=50., Q_vel=[7.,7.,5.5], Q_omega_xy=[10.,10.], Q_omega_z=1.,
+                      R=[6.,6.,6.,6.], exp_decay=1.)
 tuning_requests=[]; tuning_reads=[]
 def read_tuning(request, response):
     tuning_reads.append(time.monotonic())
@@ -161,7 +161,7 @@ def read_tuning(request, response):
     return response
 def set_tuning(request, response):
     patch_values = {item.name: Parameter.from_parameter_msg(item).value for item in request.parameters}
-    for name in ('Q_vel', 'R_body_rates'):
+    for name in ('Q_vel', 'Q_omega_xy', 'R'):
         if name in patch_values: patch_values[name] = list(patch_values[name])
     tuning_requests.append(patch_values)
     runtime_values.update(patch_values)
@@ -209,7 +209,7 @@ try:
         # Each MPC field has the same axis-specific help on its label and input.
         help_text = page.evaluate('mpcHelp')
         assert list(help_text) == ['Q_pos_x','Q_pos_y','Q_pos_z','Q_att_x','Q_att_y','Q_att_z','Q_vel_x','Q_vel_y','Q_vel_z',
-                                  'R_collective_thrust','R_body_rates_x','R_body_rates_y','R_body_rates_z','exp_decay']
+                                  'Q_omega_x','Q_omega_y','Q_omega_z','R_fr','R_bl','R_br','R_fl','exp_decay']
         for name, description in help_text.items():
             label = page.locator(f'label[for="tuning-{name}"]')
             field = page.locator('#tuning-' + name)
@@ -234,10 +234,10 @@ try:
         expect(page.locator('#tuning-result-trajectory')).to_contain_text('已确认应用')
         assert tuning_requests == [{'go_to_pose_max_vel':1.5}]
         expect(page.locator('#tuning-Q_pos_x')).to_have_value('60')
-        page.locator('#tuning-R_body_rates_y').fill('110')
+        page.locator('#tuning-R_bl').fill('7')
         page.locator('#tuning-apply-mpc').click()
         expect(page.locator('#tuning-result-mpc')).to_contain_text('已确认应用')
-        assert tuning_requests[-1] == {'Q_pos_x':60., 'Q_vel':[7.25,8.5,5.5], 'R_body_rates':[100.,110.,100.]}
+        assert tuning_requests[-1] == {'Q_pos_x':60., 'Q_vel':[7.25,8.5,5.5], 'R':[6.,7.,6.,6.]}
         expect(page.locator('#actual-Q_vel_y')).to_have_text('实际：8.5')
         page.screenshot(path=str(out/'tuning.png'))
         page.locator('#tuning-Q_pos_y').fill('65')

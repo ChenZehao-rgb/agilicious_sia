@@ -10,10 +10,13 @@ const mpcHelp = {
   Q_vel_x: 'ENU x（东向）速度误差权重。增大后更重视该方向的参考速度跟踪，不直接设置飞行速度。',
   Q_vel_y: 'ENU y（北向）速度误差权重。增大后更重视该方向的参考速度跟踪，不直接设置飞行速度。',
   Q_vel_z: 'ENU z（向上）速度误差权重。增大后更重视该方向的参考速度跟踪，不直接设置飞行速度。',
-  R_collective_thrust: '总推力加速度（T/m）偏离参考值的惩罚。增大后更抑制额外推力修正，响应可能更保守。',
-  R_body_rates_x: '机体 x 轴（滚转）角速度偏离参考值的惩罚。增大后更抑制该轴的额外角速度修正。',
-  R_body_rates_y: '机体 y 轴（俯仰）角速度偏离参考值的惩罚。增大后更抑制该轴的额外角速度修正。',
-  R_body_rates_z: '机体 z 轴（偏航）角速度偏离参考值的惩罚。增大后更抑制该轴的额外角速度修正。',
+  Q_omega_x: '机体滚转角速度跟踪误差的权重。',
+  Q_omega_y: '机体俯仰角速度跟踪误差的权重。',
+  Q_omega_z: '机体偏航角速度跟踪误差的权重。',
+  R_fr: '前右旋翼推力相对参考推力的权重，推力单位 N。',
+  R_bl: '后左旋翼推力相对参考推力的权重，推力单位 N。',
+  R_br: '后右旋翼推力相对参考推力的权重，推力单位 N。',
+  R_fl: '前左旋翼推力相对参考推力的权重，推力单位 N。',
   exp_decay: '预测时域的权重缩放系数。1 不额外缩放；0＜值＜1 更偏向近端，值＞1 加重远端。'
 };
 const tuningFields = {
@@ -23,9 +26,17 @@ const tuningFields = {
 let tuningCurrent = null, tuningReady = false, tuningReading = false;
 const tuningBusy = {trajectory: false, mpc: false}, tuningDirty = new Set();
 const tuningInput = name => $('tuning-' + name);
+const vectorWeights = {
+  Q_vel: ['Q_vel_x', 'Q_vel_y', 'Q_vel_z'],
+  Q_omega_xy: ['Q_omega_x', 'Q_omega_y'],
+  R: ['R_fr', 'R_bl', 'R_br', 'R_fl']
+};
+const weightComponent = Object.fromEntries(Object.entries(vectorWeights).flatMap(
+  ([key, fields]) => fields.map((field, index) => [field, {key, index}])
+));
 function tuningActual(group, name) {
-  if (name.startsWith('Q_vel_') || name.startsWith('R_body_rates_'))
-    return tuningCurrent?.mpc[name.slice(0, -2)]?.['xyz'.indexOf(name.slice(-1))];
+  const component = weightComponent[name];
+  if (component) return tuningCurrent?.mpc[component.key]?.[component.index];
   return tuningCurrent?.[group]?.[name];
 }
 for (const [group, fields] of Object.entries(tuningFields)) {
@@ -103,10 +114,10 @@ async function applyTuning(group) {
     }
     submitted.push(name);
     if (value === tuningActual(group, name)) continue;
-    if (name.startsWith('Q_vel_') || name.startsWith('R_body_rates_')) {
-      const key = name.slice(0, -2);
+    if (weightComponent[name]) {
+      const {key, index} = weightComponent[name];
       values[key] ??= [...tuningCurrent.mpc[key]];
-      values[key]['xyz'.indexOf(name.slice(-1))] = value;
+      values[key][index] = value;
     } else values[name] = value;
   }
   if (!Object.keys(values).length) { resultBox.textContent = '没有改变的参数'; return; }

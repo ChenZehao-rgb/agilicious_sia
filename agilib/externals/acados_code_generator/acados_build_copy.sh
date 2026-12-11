@@ -10,7 +10,7 @@ export ACADOS_SOURCE_DIR="${ACADOS_ROOT}"
 export LD_LIBRARY_PATH="${ACADOS_ROOT}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 export PYTHONPATH="${ACADOS_ROOT}/interfaces/acados_template${PYTHONPATH:+:${PYTHONPATH}}"
 
-STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agi_rate_mpc_codegen.XXXXXX")"
+STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agi_rotor_mpc_codegen.XXXXXX")"
 trap 'rm -rf -- "${STAGING_DIR}"' EXIT
 cd -- "${STAGING_DIR}"
 "${GENERATOR_PYTHON}" "${GENERATOR_DIR}/drone_model.py" --self-test
@@ -39,5 +39,5 @@ for directory in ("drone_model_model", "drone_model_cost"):
     for source in sorted((staging / directory).iterdir()):
         if source.suffix in (".c", ".h"):
             copy_source(source, destination / source.name)
-print("Copied validated collective-thrust/body-rate MPC sources into", sources)
+print("Copied validated single-rotor-thrust MPC sources into", sources)
 PY

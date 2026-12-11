@@ -59,12 +59,12 @@ class DisplayTests(unittest.TestCase):
                 ('mpc', {'Q_vel': []}), ('mpc', {'Q_vel': [1, 2]}), ('mpc', {'Q_vel': [1, 2, 3, 4]}),
                 ('mpc', {'Q_vel': [1, True, 3]}), ('mpc', {'Q_vel': [1, math.nan, 3]}),
                 ('mpc', {'Q_vel': [1, math.inf, 3]}), ('mpc', {'Q_vel': [1, -1, 3]}),
-                ('mpc', {'R_body_rates': [1, 2]}), ('mpc', {'R_body_rates': [1, True, 3]}),
-                ('mpc', {'R_body_rates_x': 1}), ('mpc', {'exp_decay': 0}),
+                ('mpc', {'R': [1, 2]}), ('mpc', {'R': [1, True, 3, 4]}), ('mpc', {'Q_omega_xy': [1, 2, 3]}),
+                ('mpc', {'R_fr': 1}), ('mpc', {'exp_decay': 0}),
                 ('trajectory', {'Q_pos_x': 1})]:
             with self.assertRaises(ValueError): map_ui.tuning_patch({'group': group, 'values': values})
-        values = map_ui.tuning_patch({'group': 'mpc', 'values': {'Q_pos_x': 0, 'exp_decay': 1.01, 'R_body_rates': [1, 2, 3]}})
-        self.assertEqual(values[2].value.double_array_value.tolist(), [1., 2., 3.])
+        values = map_ui.tuning_patch({'group': 'mpc', 'values': {'Q_pos_x': 0, 'exp_decay': 1.01, 'R': [1, 2, 3, 4]}})
+        self.assertEqual(values[2].value.double_array_value.tolist(), [1., 2., 3., 4.])
         velocity = map_ui.tuning_patch({'group': 'mpc', 'values': {'Q_vel': [7, 7, 5.5]}})[0]
         self.assertEqual(velocity.value.double_array_value.tolist(), [7., 7., 5.5])
         scalar = map_ui.tuning_patch({'group': 'mpc', 'values': {'Q_vel': 5.5}})[0]
@@ -197,7 +197,7 @@ class DDSTests(unittest.TestCase):
             with patch.object(self.ui, 'tuning_call') as remote:
                 for body in ['{"group":"mpc","values":{"Q_pos_x":1,"Q_pos_x":2}}',
                              '{"group":"mpc","values":{"Q_pos_x":true}}',
-                             '{"group":"mpc","values":{"R_body_rates":[1,2]}}',
+                             '{"group":"mpc","values":{"R":[1,2]}}',
                              '{"group":"mpc","values":{"Q_vel":NaN}}',
                              '{"group":"mpc","values":{"Q_vel":[7,7]}}',
                              '{"group":"mpc","values":{"Q_vel":[7,NaN,5.5]}}',

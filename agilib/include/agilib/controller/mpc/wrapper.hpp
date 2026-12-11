@@ -5,7 +5,8 @@
 
 namespace agi {
 class MpcRuntimeTestAccess;
-}
+struct Quadrotor;
+}  // namespace agi
 
 namespace agi::acados {
 
@@ -13,8 +14,7 @@ namespace agi::acados {
 #include "acados_c/ocp_nlp_interface.h"
 #include "agilib/controller/mpc/acados/acados_solver_drone_model.h"
 
-// Ideal-inner-loop MPC: x=[p, q_wxyz, v], u=[T/m, omega_FLU].
-// Inner-loop tracking delay and motor dynamics are deliberately not modeled.
+// Rigid-body MPC with four rotor thrusts in N and body rates in the FLU frame.
 class MpcWrapper {
 public:
 	EIGEN_MAKE_ALIGNED_OPERATOR_NEW
@@ -35,18 +35,16 @@ public:
 	static constexpr int NYN = DRONE_MODEL_NYN;
 	static constexpr int N = DRONE_MODEL_N;
 	static constexpr int NQ = NY - NU;
-	static_assert(NX == 10 && NU == 4 && NP == 7 && NY == 13 && NYN == 9 && NBX == 0 && NBU == 4,
-	              "Regenerate the collective-thrust/body-rate acados solver before building");
+	static_assert(NX == 13 && NU == 4 && NP == 27 && NY == 16 && NYN == 12 && NBX == 3 && DRONE_MODEL_NBXN == 3 && NBU == 4,
+	              "Regenerate the single-rotor-thrust acados solver before building");
 
-	enum INPUTCONSTR : int { COLLECTIVE = 0, OMEGA_X = 1, OMEGA_Y = 2, OMEGA_Z = 3 };
-	enum STATEIDX : int { STATEPOS = 0, STATEATT = 3, STATEVEL = 7 };
-	enum REFIDX : int { REFPOS = 0, REFATT = 3, REFVEL = 6, REFU = 9 };
+	enum STATEIDX : int { STATEPOS = 0, STATEATT = 3, STATEVEL = 7, STATEOME = 10 };
+	enum REFIDX : int { REFPOS = 0, REFATT = 3, REFVEL = 6, REFOME = 9, REFU = 12 };
 
 	void setInitialState(const Vector<NX>& state);
+	void setQuadrotor(const Quadrotor& quad);
 	void setDisturbance(const Vector<3>& disturbance);
 	int update(const Vector<NX>& state);
-	void setBodyRateConstraints(const Vector<3>& lower_bound, const Vector<3>& upper_bound);
-	void setThrustConstraints(Scalar lower_bound, Scalar upper_bound);
 
 	Vector<NX> getState(int i) const { return _states_pred.col(i); }
 	Matrix<NX, N + 1> getStates() const { return _states_pred; }
@@ -67,7 +65,7 @@ public:
 
 private:
 	friend class agi::MpcRuntimeTestAccess;
-	void updateInputConstraints();
+	enum PARAMIDX : int { MASS = 0, Q_REF = 1, DRAG_1 = 5, DRAG_3 = 8, DRAG_H = 11, ARM_X = 12, ARM_Y = 16, KAPPA = 20, INERTIA = 21 };
 	void updateOnlineParams();
 	void setQuaternionReference(const Vector<4>& attitude, int i);
 
@@ -80,9 +78,6 @@ private:
 	Matrix<NX, N + 1> _states_pred;
 	Matrix<NU, N> _inputs_pred;
 	Matrix<NP, N + 1> _online_params;
-	Vector<NBU> _lower_input_bounds;
-	Vector<NBU> _upper_input_bounds;
-	bool _constraints_dirty = true;
 	Scalar _dt = 0.05;
 	Logger _logger;
 };

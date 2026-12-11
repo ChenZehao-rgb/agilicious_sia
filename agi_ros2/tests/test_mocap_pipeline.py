@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import pty
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -24,7 +25,8 @@ from sensor_msgs.msg import Imu
 from agi_ros2.msg import Authority, ControlCommand, FusedState, Health, NavigationUpdate, OutputStatus
 
 ROOT = Path(__file__).resolve().parents[2]
-PROFILE = ROOT / 'agi_ros2/config/hardware.yaml'
+sys.path.insert(0, str(ROOT / 'agi_ros2/test'))
+from test_runtime_config import synthetic_hardware_path
 BIN = Path(os.environ.get('AGI_TEST_BIN', ROOT / 'install/agi_ros2/lib/agi_ros2'))
 flight = run_path(str(ROOT / 'agi_ros2/launch/flight.launch.py'))
 
@@ -33,6 +35,8 @@ class LaunchTest(unittest.TestCase):
     def nodes(self, mode, source, **overrides):
         context = LaunchContext()
         context.launch_configurations.update(flight['DEFAULTS'], mode=mode, state_source=source, record_bag='false')
+        if mode == 'hardware':
+            context.launch_configurations['runtime_config'] = synthetic_hardware_path(self)
         context.launch_configurations.update(overrides)
         return {action.node_executable: evaluate_parameters(context, action._Node__parameters)[0]
                 for action in flight['assemble'](context) if isinstance(action, Node)}
@@ -73,6 +77,7 @@ class PipelineTest(unittest.TestCase):
     def setUp(self):
         rclpy.init()
         self.addCleanup(rclpy.shutdown)
+        self.profile = synthetic_hardware_path(self)
         self.namespace = '/mocap_test_' + uuid.uuid4().hex
         self.node = rclpy.create_node('mocap_pipeline_test', namespace=self.namespace)
         self.addCleanup(self.node.destroy_node)
@@ -109,7 +114,7 @@ class PipelineTest(unittest.TestCase):
             args.extend(('-r', f'/cm5/pose:={self.namespace}/cm5/pose'))
         for remap in remaps:
             args.extend(('-r', remap))
-        for key, value in dict(mode='hardware', navigation_source='mocap', runtime_config=PROFILE, **params).items():
+        for key, value in dict(mode='hardware', navigation_source='mocap', runtime_config=self.profile, **params).items():
             args.extend(('-p', f'{key}:={value}'))
         process = subprocess.Popen(args, stdout=self.log, stderr=self.log)
         self.addCleanup(self.stop, process)

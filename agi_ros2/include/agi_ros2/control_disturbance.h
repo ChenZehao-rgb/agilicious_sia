@@ -10,12 +10,15 @@
 #include "agilib/bridge/betaflight/hardware_safety.hpp"
 #include "agilib/controller/mpc/disturbance_observer.hpp"
 #include "agilib/math/gravity.hpp"
+#include "agilib/types/quadrotor.hpp"
 
 namespace agi_ros2 {
 
 // Single control executor. All sample, issue and receipt times must use the same clock.
 class ControlDisturbance {
 public:
+	explicit ControlDisturbance(const agi::Quadrotor& quad) : _quad(quad) {}
+
 	void reset() {
 		_issued.clear();
 		_applied.clear();
@@ -82,7 +85,7 @@ public:
 			agi::Vector<9> initial_variance;
 			initial_variance << rp, rv, agi::Vector<3>::Ones();
 			if (!_observer.reset(position, velocity, initial_variance, agi::Vector<3>::Constant(0.20))) return false;
-		} else if (predictTo(time, orientation) && _observer.correct(position, velocity, rp, rv)) {
+		} else if (predictTo(time, orientation, velocity) && _observer.correct(position, velocity, rp, rv)) {
 			_valid = true;
 		} else {
 			clearEstimate();
@@ -90,6 +93,7 @@ public:
 		}
 		_sample_time = time;
 		_attitude = orientation;
+		_velocity = velocity;
 		return _valid;
 	}
 
@@ -108,7 +112,7 @@ private:
 		_valid = false;
 	}
 
-	bool predictTo(double time, const agi::Quaternion& orientation) {
+	bool predictTo(double time, const agi::Quaternion& orientation, const agi::Vector<3>& velocity) {
 		double start = _sample_time;
 		while (start < time) {
 			while (_applied.size() > 1 && _applied[1].time <= start) _applied.pop_front();
@@ -116,19 +120,25 @@ private:
 			const double end = _applied.size() > 1 ? std::min(time, _applied[1].time) : time;
 			if (end - _applied.front().time > kMaxGap) return false;
 			const double fraction = ((start - _sample_time) + 0.5 * (end - start)) / (time - _sample_time);
-			const agi::Vector<3> axis = _attitude.slerp(fraction, orientation) * agi::Vector<3>::UnitZ();
-			if (!_observer.predict(axis * _applied.front().collective + agi::GVEC, end - start)) return false;
+			const agi::Quaternion q = _attitude.slerp(fraction, orientation);
+			const agi::Vector<3> velocity_body = q.conjugate() * (_velocity + fraction * (velocity - _velocity));
+			const agi::Vector<3> nominal = q * (agi::Vector<3>::UnitZ() * _applied.front().collective -
+			                                    _quad.aeroForceBody(velocity_body) / _quad.m_) +
+			                               agi::GVEC;
+			if (!_observer.predict(nominal, end - start)) return false;
 			start = end;
 		}
 		return true;
 	}
 
 	static constexpr double kMaxGap = agi::hardware::SafetyGate::kFcHoldMaxAge;
+	agi::Quadrotor _quad;
 	agi::DisturbanceObserver _observer;
 	std::deque<Command> _issued;
 	std::deque<Command> _applied;
 	double _sample_time = NAN;
 	agi::Quaternion _attitude = agi::Quaternion::Identity();
+	agi::Vector<3> _velocity = agi::Vector<3>::Zero();
 	bool _valid = false;
 };
 

@@ -46,7 +46,7 @@ pilot:
       type: MPC
       parameter_sets:
         MPC:
-          # Ideal rate/thrust model: no motor or inner-loop response prediction.
+          # MPC optimizes four rotor forces (N) and sends collective thrust and predicted body rates to Betaflight.
           timing: true
           disturbance_compensation: false
           disturbance_hover_equilibrium: false
@@ -57,9 +57,10 @@ pilot:
           Q_att_y: 10
           Q_att_z: 50
           Q_vel: [7.0, 7.0, 5.5]
-          # Conservative initial weights from generic plant simulation; not verified on real hardware.
-          R_collective_thrust: 1.0
-          R_body_rates: [100.0, 100.0, 100.0]
+          # Initial rotor-layer weights; tune for the measured airframe.
+          Q_omega_xy: [1.0, 1.0]
+          Q_omega_z: 1.0
+          R: [6.0, 6.0, 6.0, 6.0]
           exp_decay: 1.0
         # Illustrative conservative starting gains, not validated on the real vehicle.
         # Tune and verify in shadow and on the CM5 before allowing hardware output.
@@ -77,13 +78,19 @@ pilot:
           max_tilt_rad: 0.35
     bridge:
       type: External
-  # Both outer controllers use mass and command limits only.
-  # thrust_min/max are per-motor equivalent N; collective acceleration bounds are 4F/m.
-  # Inertia, geometry, kappa, motor and aerodynamic data belong to an optional plant model,
-  # not this ideal outer-loop predictor. No unmeasured dynamics are filled with defaults.
   quadrotor:
-    # Operator-reported takeoff mass including battery/payload, 2026-09-24: 734 g.
-    mass: 2.4 #大飞机重量2.4kg，小飞机0.790kg
+    mass: 2.4 # 大飞机重量 2.4 kg，小飞机 0.790 kg
+    # MPC 需填装机状态的实际数据。以下零值是待测占位。GEO 和 diagnostic_only 不用这些字段。
+    # 力臂单位 m，原点为重心，前/左/上为正，顺序前右、后左、后右、前左。
+    tbm_fr: [0.0, 0.0, 0.0]
+    tbm_bl: [0.0, 0.0, 0.0]
+    tbm_br: [0.0, 0.0, 0.0]
+    tbm_fl: [0.0, 0.0, 0.0]
+    inertia: [0.0, 0.0, 0.0]  # Ixx, Iyy, Izz，kg m^2
+    kappa: 0.0  # 偏航反扭矩/推力，N m / N，核对上述电机的机体偏航力矩符号 -,-,+,+
+    aero_coeff_1: [0.0, 0.0, 0.0]
+    aero_coeff_3: [0.0, 0.0, 0.0]
+    aero_coeff_h: 0.0
     omega_max: [1.0, 1.0, 0.5]
     thrust_min: 0.0
     thrust_max: 19.6 #大飞机最大推力19.6N，小飞机最大推力7.84N

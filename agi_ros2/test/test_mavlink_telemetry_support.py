@@ -1,7 +1,6 @@
 """MAVLink telemetry generation shared by the existing two-PTY integration harnesses."""
 import math
 import os
-from pathlib import Path
 import pty
 import struct
 import time
@@ -10,7 +9,7 @@ import yaml
 from agi_ros2.msg import (FusedState, FcEstimatedState, FcEstimatorStatus, ComputationStatus,
                           ControlCommand, Health, OutputStatus)
 from test_shadow_pipeline import ShadowHarness
-from test_runtime_profile_nodes import dump_profile
+from test_runtime_config import dump_profile, synthetic_hardware_profile
 from pymavlink.dialects.v20 import common as mav
 
 
@@ -79,8 +78,7 @@ class FcHarness(ShadowHarness):
                            ('sensors/fc/estimator_status', FcEstimatorStatus), ('computation_status', ComputationStatus),
                            ('control_command', ControlCommand), ('health', Health), ('output_status', OutputStatus)]:
             self.subscribe(topic, cls)
-        source = Path(__file__).resolve().parents[1] / 'config/hardware.yaml'
-        profile = yaml.safe_load(source.read_text())
+        profile = synthetic_hardware_profile()
         profile['bridge'] = yaml.safe_load(self.bridge.read_text())
         profile['flight']['shadow_only'] = shadow
         path = self.path / 'fc.yaml'

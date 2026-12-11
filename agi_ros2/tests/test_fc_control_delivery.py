@@ -23,7 +23,8 @@ from geometry_msgs.msg import PointStamped
 from std_msgs.msg import Empty
 from nav_msgs.msg import Odometry
 from rclpy.qos import QoSProfile, DurabilityPolicy
-from test_fc_fused_pipeline import FcHarness
+from test_mavlink_telemetry_support import FcHarness
+from test_runtime_config import dump_profile, synthetic_hardware_profile
 import struct
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,7 +62,9 @@ class DeliveryHarness(ShadowHarness):
         for topic, cls in [('control_command', ControlCommand), ('computation_status', ComputationStatus),
                            ('output_status', OutputStatus), ('output_timing', OutputTiming)]:
             self.subscribe(topic, cls)
-        common = dict(runtime_config=str(ROOT/'agi_ros2/config/hardware.yaml'), shadow_only=shadow)
+        profile = self.path / 'fc.yaml'
+        profile.write_text(dump_profile(synthetic_hardware_profile()))
+        common = dict(runtime_config=str(profile), shadow_only=shadow)
         if controller: common['controller'] = controller
         if output:
             self.start_node('command_output_node', device=os.ttyname(self.slave), **common,
@@ -331,7 +334,7 @@ class DeliveryTests(unittest.TestCase):
         # Before AUTO and without any hover requirement, installation is allowed.
         self.assertTrue(patch([('go_to_pose_max_vel', 1.5)]).successful)
         original = get(['go_to_pose_max_vel', 'go_to_pose_max_acc', 'Q_pos_x', 'Q_pos_y', 'Q_vel',
-                        'R_body_rates', 'exp_decay', 'control_session_start', 'controller_type'])
+                        'R', 'Q_omega_xy', 'Q_omega_z', 'exp_decay', 'control_session_start', 'controller_type'])
         self.assertEqual(original['controller_type'], 'MPC')
         self.assertEqual(list(original['Q_vel']), [7., 7., 5.5])
         self.assertTrue(patch([('Q_vel', 5.)]).successful)
@@ -352,21 +355,23 @@ class DeliveryTests(unittest.TestCase):
         begin_index = len(h.computations())
         self.assertTrue(patch([('go_to_pose_max_vel', .8)]).successful)
         self.assertTrue(patch([('Q_pos_x', original['Q_pos_x']*1.05), ('Q_vel', [7., 8., 5.5]),
-                               ('R_body_rates', [100., 101., 102.]), ('exp_decay', 1.001)]).successful)
+                               ('R', [5., 6., 7., 8.]), ('Q_omega_xy', [1., 2.]), ('Q_omega_z', 3.), ('exp_decay', 1.001)]).successful)
         current = get(list(original))
         self.assertEqual(current['go_to_pose_max_vel'], .8)
         self.assertEqual(current['go_to_pose_max_acc'], original['go_to_pose_max_acc'])
         self.assertEqual(current['Q_pos_x'], original['Q_pos_x']*1.05)
         self.assertEqual(current['Q_pos_y'], original['Q_pos_y'])
         self.assertEqual(list(current['Q_vel']), [7., 8., 5.5])
-        self.assertEqual(list(current['R_body_rates']), [100.,101.,102.])
+        self.assertEqual(list(current['R']), [5., 6., 7., 8.])
+        self.assertEqual(list(current['Q_omega_xy']), [1., 2.])
+        self.assertEqual(current['Q_omega_z'], 3.)
         self.assertEqual(current['control_session_start'], original['control_session_start'])
         for values in [[('go_to_pose_max_vel', 1.), ('go_to_pose_max_acc', -1.)],
                        [('Q_pos_x', -1.)], [('Q_pos_x', True)], [('Q_pos_x', math.nan)],
                        [('Q_vel', [7., 7.])], [('Q_vel', [7., 7., 5.5, 1.])],
                        [('Q_vel', [7., -1., 5.5])], [('Q_vel', [7., math.inf, 5.5])],
                        [('Q_pos_x', 1.), ('Q_vel', [7., math.nan, 5.5])],
-                       [('R_body_rates', [1.,2.])], [('Q_pos_x', 1.), ('Q_pos_x', 2.)],
+                       [('R', [1.,2.])], [('Q_pos_x', 1.), ('Q_pos_x', 2.)],
                        [('exp_decay', 1e100)], [('go_to_pose_max_vel', 1.), ('Q_pos_x', 1.)],
                        [('unknown', 1.)]]:
             self.assertFalse(patch(values).successful, values)

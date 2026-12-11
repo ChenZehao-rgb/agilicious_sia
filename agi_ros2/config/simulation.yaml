@@ -43,22 +43,23 @@ pilot:
       type: MPC
       parameter_sets:
         MPC:
-          # Ideal rate/thrust model: no motor or inner-loop response prediction.
+          # MPC optimizes four rotor forces (N) and sends collective thrust and predicted body rates to Betaflight.
           timing: true
           # Estimate the ENU acceleration residual from fused state and confirmed output.
           disturbance_compensation: false
           # Use the corresponding tilt and collective reference during steady hover.
           disturbance_hover_equilibrium: false
-          Q_pos_x: 50
-          Q_pos_y: 50
-          Q_pos_z: 100
-          Q_att_x: 10
-          Q_att_y: 10
-          Q_att_z: 50
-          Q_vel: 5.0
-          # Conservative initial weights from generic plant simulation; not verified on real hardware.
-          R_collective_thrust: 1.0
-          R_body_rates: [100.0, 100.0, 100.0]
+          Q_pos_x: 300
+          Q_pos_y: 300
+          Q_pos_z: 650
+          Q_att_x: 5
+          Q_att_y: 5
+          Q_att_z: 200
+          Q_vel: 3.0
+          # Rotor-layer weights from the Betaflight Iris SITL controller.
+          Q_omega_xy: [10.0, 10.0]
+          Q_omega_z: 1.0
+          R: [6.0, 6.0, 6.0, 6.0]
           exp_decay: 1.0
         # Initial simulation gains from geo_betaflight_sitl.yaml; no separate runtime file.
         GEO:
@@ -75,12 +76,18 @@ pilot:
           max_tilt_rad: 0.35
     bridge:
       type: External
-  # Both outer controllers use mass and command limits only.
-  # thrust_min/max are per-motor equivalent N; collective acceleration bounds are 4F/m.
-  # Inertia, geometry, kappa, motor and aerodynamic data belong to an optional plant model,
-  # not this ideal outer-loop predictor. No unmeasured dynamics are filled with defaults.
+  # Geometry and nominal yaw coefficient from agilib/params/quads/betaloop_iris.yaml.
   quadrotor:
     mass: 0.734  # Gazebo betaloop_iris overlay including payload
+    tbm_fr: [0.13, -0.22, 0.0]
+    tbm_bl: [-0.13, 0.20, 0.0]
+    tbm_br: [-0.13, -0.20, 0.0]
+    tbm_fl: [0.13, 0.22, 0.0]
+    inertia: [0.0065, 0.0060, 0.0115]  # kg m^2
+    kappa: 0.10  # N m / N
+    aero_coeff_1: [0.0, 0.0, 0.0]
+    aero_coeff_3: [0.0, 0.0, 0.0]
+    aero_coeff_h: 0.0
     omega_max: [10.0, 10.0, 5.0]
     thrust_min: 0.0
     thrust_max: 19.6133  # N per rotor, matching the 2 kgf Gazebo model target

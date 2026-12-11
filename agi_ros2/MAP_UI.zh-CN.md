@@ -93,13 +93,13 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 ROS_DOMAIN_ID=94 ROS_LOCALHOST_ONLY=1 G
 
 - 轨迹组：`go_to_pose_max_vel`、`go_to_pose_max_acc` 严格为有限正值，供**后续新生成的在线轨迹**使用。
   当前航段的 p/v/a/j、结束时间、暂停减速、yaw 和 CSV 不随调参改变。
-- MPC 组：Q_pos/Q_att/Q_vel、R_collective_thrust、R_body_rates、exp_decay 应用到活动 MPC，供**后续求解**使用。
+- MPC 组：Q_pos/Q_att/Q_vel、Q_omega_xy、Q_omega_z、R、exp_decay 应用到活动 MPC，供**后续求解**使用。
   同一实例在完整控制计算之间安装，不 reset、不清 warmup、不退出 AUTO。GEO 时 MPC 组不适用。
   权重允许有限非负值；exp_decay 为有限正值，允许大于 1，但实际指数加权矩阵必须有限。
   Q_vel 分为 ENU x（东向）/y（北向）/z（向上）三个输入，合为 `Q_vel: [x, y, z]` 数组读写；
   仅编辑其中一轴时保留其余两轴的已读取实际值。配置文件和服务写入仍兼容标量（同步设置三轴），服务回读统一返回数组。
-  例如硬件配置为 `Q_vel: [7.0, 7.0, 5.5]`。R_body_rates 三输入仍合为机体 x/y/z 数组。
-  Q_att 保持四元数残差，T/m 单位为 m/s²。
+  例如硬件配置为 `Q_vel: [7.0, 7.0, 5.5]`。Q_omega_xy 的两个输入对应滚转、俯仰，Q_omega_z 对应偏航。
+  R 的四个输入对应前右、后左、后右、前左旋翼的推力（N），读取时返回四元素数组。
 - 每个 MPC 名称和输入框均有原生鼠标悬停说明，文案仅在 `web/tuning.js` 的静态映射维护。
   调大一项不保证响应更快，R 惩罚相对参考的输入而非相邻周期变化，exp_decay 为预测时域缩放。
 
@@ -114,17 +114,17 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 ROS_DOMAIN_ID=94 ROS_LOCALHOST_ONLY=1 G
 **仅本次运行有效，重启按配置文件加载**，不写 hardware.yaml / simulation.yaml。
 
 HTTP 为 `GET /api/tuning`、`POST /api/tuning`，只转发固定分组/字段。
-例如 POST `{"group":"mpc","values":{"Q_pos_x":60,"R_body_rates":[100,100,80]}}`。
+例如 POST `{"group":"mpc","values":{"Q_pos_x":60,"R":[6,6,6,6]}}`。
 控制端专用服务采用 `GetParameters` 与 `SetParametersAtomically`，不使用 ROS 节点参数数据库。
 在正确 ROS 域/source 环境下手动调试（命名空间部署时给路径加对应前缀）：
 
 ```bash
 ros2 service call /flight_control/get_runtime_parameters rcl_interfaces/srv/GetParameters \
-  '{names: [mode, controller_type, go_to_pose_max_vel, go_to_pose_max_acc, Q_pos_x, R_body_rates, exp_decay]}'
+  '{names: [mode, controller_type, go_to_pose_max_vel, go_to_pose_max_acc, Q_pos_x, R, exp_decay]}'
 ros2 service call /flight_control/set_runtime_parameters rcl_interfaces/srv/SetParametersAtomically \
   '{parameters: [{name: go_to_pose_max_vel, value: {type: 3, double_value: 1.5}}]}'
 ros2 service call /flight_control/set_runtime_parameters rcl_interfaces/srv/SetParametersAtomically \
-  '{parameters: [{name: Q_pos_x, value: {type: 3, double_value: 60.0}}, {name: R_body_rates, value: {type: 8, double_array_value: [100.0, 100.0, 80.0]}}]}'
+  '{parameters: [{name: Q_pos_x, value: {type: 3, double_value: 60.0}}, {name: R, value: {type: 8, double_array_value: [6.0, 6.0, 6.0, 6.0]}}]}'
 ```
 
 `ros2 param set` 不会更新这些运行值。更新部署需重建控制端和地面端包，加载新的控制节点、

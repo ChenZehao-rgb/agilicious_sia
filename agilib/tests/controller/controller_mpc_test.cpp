@@ -42,7 +42,8 @@ TEST(MPC, StaticTest) {
 		ASSERT_TRUE(mpc.getCommand(hover_state, references, &setpoints));
 		Command command = setpoints.front().input;
 		EXPECT_TRUE(command.isRatesThrust());
-		EXPECT_FALSE(command.isSingleRotorThrusts());
+		EXPECT_TRUE(command.isSingleRotorThrusts());
+		EXPECT_TRUE(command.thrusts.isApprox(hover_command.thrusts, 1e-6));
 		EXPECT_NEAR(command.collective_thrust, G, 1e-3);
 		EXPECT_LT(command.omega.norm(), 1e-6);
 	}
@@ -167,16 +168,12 @@ TEST(MPC, StepReferenceJump) {
 	EXPECT_LT(state.w.norm(), 0.15);
 }
 
-TEST(MPC, MinimalModelAndIndependentMechanicalParameters) {
+TEST(MPC, RequiresRigidBodyModelAndRunsWithoutMotorSpeedMap) {
 	Quadrotor full(M, L);
 	Quadrotor minimal = full;
-	minimal.J_.setConstant(NAN);
-	minimal.J_inv_.setConstant(NAN);
-	minimal.t_BM_.setConstant(NAN);
-	minimal.kappa_ = NAN;
 	minimal.motor_tau_inv_ = NAN;
 	minimal.thrust_map_.setConstant(NAN);
-	ASSERT_TRUE(minimal.validRatesThrust());
+	ASSERT_TRUE(minimal.validRotorThrust());
 	ASSERT_FALSE(minimal.valid());
 	auto params = std::make_shared<MpcParameters>();
 	MpcController full_controller(full, params);
@@ -190,11 +187,22 @@ TEST(MPC, MinimalModelAndIndependentMechanicalParameters) {
 	SetpointVector minimal_prediction;
 	ASSERT_TRUE(full_controller.getCommand(state, references, &full_prediction));
 	ASSERT_TRUE(minimal_controller.getCommand(state, references, &minimal_prediction));
+	EXPECT_TRUE(full_prediction.front().input.thrusts.isApprox(minimal_prediction.front().input.thrusts, 1e-10));
 	EXPECT_NEAR(full_prediction.front().input.collective_thrust, minimal_prediction.front().input.collective_thrust, 1e-10);
 	EXPECT_TRUE(full_prediction.front().input.omega.isApprox(minimal_prediction.front().input.omega, 1e-10));
+	EXPECT_TRUE(full_prediction.front().input.omega.isApprox(full_prediction[1].state.w, 1e-10));
+	EXPECT_GT(full_prediction[1].state.w.norm(), 1e-4);
+	minimal.J_.setConstant(NAN);
+	EXPECT_FALSE(minimal_controller.updateParameters(minimal));
+	minimal = full;
+	minimal.t_BM_.setConstant(NAN);
+	EXPECT_FALSE(minimal_controller.updateParameters(minimal));
+	minimal = full;
+	minimal.kappa_ = NAN;
+	EXPECT_FALSE(minimal_controller.updateParameters(minimal));
 }
 
-TEST(MPC, EnforcesRateAndCollectiveBounds) {
+TEST(MPC, EnforcesIndividualRotorAndPredictedRateBounds) {
 	Quadrotor quad(M, L);
 	quad.omega_max_ << 0.2, 0.3, 0.4;
 	quad.thrust_min_ = M * 2.0 / 4.0;
@@ -211,7 +219,10 @@ TEST(MPC, EnforcesRateAndCollectiveBounds) {
 		for (const auto& point : prediction) {
 			EXPECT_TRUE(point.state.valid());
 			EXPECT_TRUE(point.input.isRatesThrust());
-			EXPECT_FALSE(point.input.isSingleRotorThrusts());
+			EXPECT_TRUE(point.input.isSingleRotorThrusts());
+			EXPECT_TRUE((point.input.thrusts.array() >= quad.thrust_min_).all());
+			EXPECT_TRUE((point.input.thrusts.array() <= quad.thrust_max_).all());
+			EXPECT_DOUBLE_EQ(point.input.collective_thrust, point.input.thrusts.sum() / M);
 			EXPECT_GE(point.input.collective_thrust, 2.0);
 			EXPECT_LE(point.input.collective_thrust, 12.0);
 			EXPECT_TRUE((point.input.omega.array().abs() <= quad.omega_max_.array()).all());
@@ -236,6 +247,21 @@ TEST(MPC, InvalidReferenceClearsPreviousOutput) {
 	references.front().input.collective_thrust = -1.0;
 	EXPECT_FALSE(controller.getCommand(state, references, &prediction));
 	EXPECT_FALSE(controller.getCommand(state, references, nullptr));
+}
+
+TEST(MPC, TerminalReferenceAcceptsStateOnly) {
+	Quadrotor quad(M, L);
+	MpcController controller(quad, std::make_shared<MpcParameters>());
+	QuadState state;
+	state.setZero();
+	SetpointVector reference(controller.horizonLength(), HoverReference(state).getSetpoint(state, 0.0));
+	reference.back().input = Command();
+	SetpointVector prediction;
+	ASSERT_TRUE(controller.getCommand(state, reference, &prediction));
+	EXPECT_NEAR(prediction.front().input.collective_thrust, G, 1e-6);
+	reference[reference.size() - 2].input = Command();
+	EXPECT_FALSE(controller.getCommand(state, reference, &prediction));
+	EXPECT_TRUE(prediction.empty());
 }
 
 namespace agi::acados {
@@ -272,7 +298,9 @@ TEST(MPC, DisturbanceActsAcrossHorizonAndOnlyRewritesSteadyHoverTargets) {
 	auto params = std::make_shared<MpcParameters>();
 	params->disturbance_compensation_ = true;
 	params->disturbance_hover_equilibrium_ = true;
-	MpcController controller(Quadrotor(M, L), params);
+	Quadrotor quad(M, L);
+	quad.t_BM_.row(0).array() -= 0.015;
+	MpcController controller(quad, params);
 	QuadState target;
 	target.setZero();
 	target.q(0.72);
@@ -288,7 +316,7 @@ TEST(MPC, DisturbanceActsAcrossHorizonAndOnlyRewritesSteadyHoverTargets) {
 	for (int i = 0; i <= W::N; ++i) {
 		const auto parameters = MpcRuntimeTestAccess::onlineParameters(controller, i);
 		EXPECT_TRUE(parameters.tail<3>().isApprox(disturbance));
-		equilibrium.qx = parameters.head<4>();
+		equilibrium.qx = parameters.segment<4>(1);
 		EXPECT_TRUE(equilibrium.R().col(2).isApprox(thrust.normalized(), 1e-12));
 		EXPECT_NEAR(equilibrium.getYaw(), target.getYaw(), 1e-12);
 	}
@@ -296,12 +324,16 @@ TEST(MPC, DisturbanceActsAcrossHorizonAndOnlyRewritesSteadyHoverTargets) {
 	EXPECT_NEAR(prediction.front().input.collective_thrust, thrust.norm(), 1e-6);
 	EXPECT_LT(prediction.front().input.omega.norm(), 1e-6);
 	EXPECT_LT(prediction.front().state.a.norm(), 1e-6);
+	const Vector<4> wrench = quad.getAllocationMatrix() * prediction.front().input.thrusts;
+	EXPECT_NEAR(wrench(0), M * thrust.norm(), 1e-6);
+	EXPECT_LT(wrench.tail<3>().norm(), 1e-6);
+	EXPECT_GT(prediction.front().input.thrusts.maxCoeff() - prediction.front().input.thrusts.minCoeff(), 0.01);
 	EXPECT_LT((prediction.back().state.p - target.p).norm(), 1e-6);
 	reference.back().steady_hover = false;
 	ASSERT_TRUE(controller.getCommand(target, reference, &prediction));
 	for (int i = 0; i <= W::N; ++i) {
 		const auto parameters = MpcRuntimeTestAccess::onlineParameters(controller, i);
-		EXPECT_TRUE(parameters.head<4>().isApprox(target.qx));
+		EXPECT_TRUE(parameters.segment<4>(1).isApprox(target.qx));
 		EXPECT_TRUE(parameters.tail<3>().isApprox(disturbance));
 		const Setpoint& point = prediction[i];
 		EXPECT_TRUE(point.state.a.isApprox(point.state.R().col(2) * point.input.collective_thrust + GVEC + disturbance, 1e-10));
@@ -331,6 +363,31 @@ TEST(MPC, DisabledOrInvalidDisturbanceUsesNominalDynamics) {
 	check_nominal();
 }
 
+TEST(MPC, PredictionUsesBodyDragAndMeasuredAngularVelocity) {
+	Quadrotor quad(M, L);
+	quad.aero_coeff_1_ << 0.1, 0.3, 0.2;
+	quad.aero_coeff_3_ << 0.01, 0.02, 0.03;
+	quad.aero_coeff_h_ = 0.04;
+	auto parameters = std::make_shared<MpcParameters>();
+	parameters->disturbance_compensation_ = true;
+	MpcController controller(quad, parameters);
+	QuadState state;
+	state.setZero();
+	state.q(0.5 * M_PI);
+	state.v << 1.0, -2.0, 0.5;
+	state.w << 0.1, -0.15, 0.2;
+	const Vector<3> disturbance(0.4, -0.2, 0.3);
+	controller.setDisturbanceEstimate(disturbance);
+	SetpointVector prediction;
+	ASSERT_TRUE(controller.getCommand(state, {HoverReference(state).getSetpoint(state, 0.0)}, &prediction));
+	const auto& first = prediction.front();
+	EXPECT_TRUE(first.state.w.isApprox(state.w, 1e-10));
+	const Vector<3> velocity_body(-2.0, -1.0, 0.5);
+	const Vector<3> drag(-0.28, -0.32, 0.10375 - 0.2);
+	EXPECT_TRUE((state.R().transpose() * state.v).isApprox(velocity_body, 1e-12));
+	EXPECT_TRUE(first.state.a.isApprox(state.R().col(2) * first.input.collective_thrust + GVEC - state.R() * drag / M + disturbance));
+}
+
 TEST(MPC, RuntimeWeightsAreInstalledAtomicallyAndUsedByNextSolve) {
 	using W = acados::MpcWrapper;
 	MpcController controller(Quadrotor(M, L), std::make_shared<MpcParameters>());
@@ -344,12 +401,13 @@ TEST(MPC, RuntimeWeightsAreInstalledAtomicallyAndUsedByNextSolve) {
 	auto candidate = controller.getParameters();
 	candidate->Q_pos_ *= 4;
 	candidate->Q_vel_ << 7.0, 8.0, 5.5;
+	candidate->Q_omega_ << 3.0, 2.0, 1.0;
 	candidate->R_ << 1, 100, 110, 120;
 	candidate->exp_decay_ = 1.01;
 	EXPECT_NE(controller.getParameters()->Q_pos_.x(), candidate->Q_pos_.x());
 	ASSERT_TRUE(controller.updateParameters(candidate));
 	Vector<W::NY> diagonal;
-	diagonal << candidate->Q_pos_, candidate->Q_att_, candidate->Q_vel_, candidate->R_;
+	diagonal << candidate->Q_pos_, candidate->Q_att_, candidate->Q_vel_, candidate->Q_omega_, candidate->R_;
 	const Matrix<W::NY, W::NY> weights = diagonal.asDiagonal();
 	for (int i = 0; i < W::N; ++i) EXPECT_TRUE(MpcRuntimeTestAccess::stage(controller, i).isApprox(std::pow(1.01, i) * weights, 1e-12));
 	const Matrix<W::NYN, W::NYN> terminal = std::pow(1.01, W::N) * weights.topLeftCorner<W::NYN, W::NYN>();
@@ -380,6 +438,7 @@ TEST(MPC, RuntimeWeightsAreInstalledAtomicallyAndUsedByNextSolve) {
 	candidate->Q_pos_.setZero();
 	candidate->Q_att_.setZero();
 	candidate->Q_vel_.setZero();
+	candidate->Q_omega_.setZero();
 	candidate->R_.setZero();
 	candidate->exp_decay_ = .95;
 	ASSERT_TRUE(controller.updateParameters(candidate));

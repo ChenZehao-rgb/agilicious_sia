@@ -82,8 +82,9 @@ class PilotParams : public ParameterBase {
 
   friend std::ostream& operator<<(std::ostream& os, const PilotParams& params);
 
- private:
-  Logger logger_{"PilotParams"};
+private:
+	bool usesExternalControl() const;
+	Logger logger_{"PilotParams"};
 };
 
 

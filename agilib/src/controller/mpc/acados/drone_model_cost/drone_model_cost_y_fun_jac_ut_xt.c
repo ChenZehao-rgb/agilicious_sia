@@ -54,13 +54,13 @@ extern "C" {
 
 casadi_real casadi_sq(casadi_real x) { return x*x;}
 
-static const casadi_int casadi_s0[14] = {10, 1, 0, 10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+static const casadi_int casadi_s0[17] = {13, 1, 0, 13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
 static const casadi_int casadi_s1[8] = {4, 1, 0, 4, 0, 1, 2, 3};
-static const casadi_int casadi_s2[11] = {7, 1, 0, 7, 0, 1, 2, 3, 4, 5, 6};
-static const casadi_int casadi_s3[17] = {13, 1, 0, 13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
-static const casadi_int casadi_s4[38] = {14, 13, 0, 1, 2, 3, 7, 11, 15, 16, 17, 18, 19, 20, 21, 22, 4, 5, 6, 7, 8, 9, 10, 7, 8, 9, 10, 7, 8, 9, 10, 11, 12, 13, 0, 1, 2, 3};
+static const casadi_int casadi_s2[31] = {27, 1, 0, 27, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26};
+static const casadi_int casadi_s3[20] = {16, 1, 0, 16, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+static const casadi_int casadi_s4[44] = {17, 16, 0, 1, 2, 3, 7, 11, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 4, 5, 6, 7, 8, 9, 10, 7, 8, 9, 10, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 0, 1, 2, 3};
 
-/* drone_model_cost_y_fun_jac_ut_xt:(i0[10],i1[4],i2[7])->(o0[13],o1[14x13,22nz]) */
+/* drone_model_cost_y_fun_jac_ut_xt:(i0[13],i1[4],i2[27])->(o0[16],o1[17x16,25nz]) */
 static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw, casadi_real* w, int mem) {
   casadi_real a0, a1, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a2, a20, a21, a3, a4, a5, a6, a7, a8, a9;
   a0=arg[0]? arg[0][0] : 0;
@@ -70,17 +70,17 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   a0=arg[0]? arg[0][2] : 0;
   if (res[0]!=0) res[0][2]=a0;
   a0=arg[0]? arg[0][3] : 0;
-  a1=arg[2]? arg[2][0] : 0;
+  a1=arg[2]? arg[2][1] : 0;
   a2=(a0*a1);
   a3=arg[0]? arg[0][4] : 0;
-  a4=arg[2]? arg[2][1] : 0;
+  a4=arg[2]? arg[2][2] : 0;
   a5=(a3*a4);
   a6=arg[0]? arg[0][5] : 0;
-  a7=arg[2]? arg[2][2] : 0;
+  a7=arg[2]? arg[2][3] : 0;
   a8=(a6*a7);
   a5=(a5+a8);
   a8=arg[0]? arg[0][6] : 0;
-  a9=arg[2]? arg[2][3] : 0;
+  a9=arg[2]? arg[2][4] : 0;
   a10=(a8*a9);
   a5=(a5+a10);
   a2=(a2+a5);
@@ -129,14 +129,20 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   if (res[0]!=0) res[0][7]=a12;
   a12=arg[0]? arg[0][9] : 0;
   if (res[0]!=0) res[0][8]=a12;
-  a12=arg[1]? arg[1][0] : 0;
+  a12=arg[0]? arg[0][10] : 0;
   if (res[0]!=0) res[0][9]=a12;
-  a12=arg[1]? arg[1][1] : 0;
+  a12=arg[0]? arg[0][11] : 0;
   if (res[0]!=0) res[0][10]=a12;
-  a12=arg[1]? arg[1][2] : 0;
+  a12=arg[0]? arg[0][12] : 0;
   if (res[0]!=0) res[0][11]=a12;
-  a12=arg[1]? arg[1][3] : 0;
+  a12=arg[1]? arg[1][0] : 0;
   if (res[0]!=0) res[0][12]=a12;
+  a12=arg[1]? arg[1][1] : 0;
+  if (res[0]!=0) res[0][13]=a12;
+  a12=arg[1]? arg[1][2] : 0;
+  if (res[0]!=0) res[0][14]=a12;
+  a12=arg[1]? arg[1][3] : 0;
+  if (res[0]!=0) res[0][15]=a12;
   a12=1.;
   if (res[1]!=0) res[1][0]=a12;
   if (res[1]!=0) res[1][1]=a12;
@@ -276,6 +282,9 @@ static int casadi_f0(const casadi_real** arg, casadi_real** res, casadi_int* iw,
   if (res[1]!=0) res[1][19]=a12;
   if (res[1]!=0) res[1][20]=a12;
   if (res[1]!=0) res[1][21]=a12;
+  if (res[1]!=0) res[1][22]=a12;
+  if (res[1]!=0) res[1][23]=a12;
+  if (res[1]!=0) res[1][24]=a12;
   return 0;
 }
 

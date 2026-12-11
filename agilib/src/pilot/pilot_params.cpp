@@ -102,7 +102,15 @@ bool PilotParams::load(const Yaml& yaml, const std::string& controller_override)
   // Quadrotor
 	if (yaml["quadrotor"].isNode()) {
 		if (!quad_file_.empty()) throw ParameterException("Inline quadrotor cannot be combined with a quadrotor file override");
-		const bool model_loaded = usesRatesThrustModel() ? quad_.loadRatesThrust(yaml["quadrotor"]) : quad_.load(yaml["quadrotor"]);
+		const auto model = yaml["quadrotor"];
+		bool model_loaded;
+		if (usesRatesThrustModel()) {
+			model_loaded = quad_.loadRatesThrust(model);
+		} else if (usesExternalControl() && pipeline_cfg_.outer_controller_cfg.type == "MPC") {
+			model_loaded = quad_.loadRotorThrust(model);
+		} else {
+			model_loaded = quad_.load(model);
+		}
 		if (!model_loaded || !valid()) throw ParameterException("Invalid inline quadrotor parameters");
 	} else {
 		quad_file_ = getQuadFile(yaml, quad_file_, directory_);
@@ -135,15 +143,19 @@ bool PilotParams::load(const Yaml& yaml, const std::string& controller_override)
   return valid();
 }
 
-bool PilotParams::usesRatesThrustModel() const {
-	const auto& controller = pipeline_cfg_.outer_controller_cfg.type;
-	return (controller == "GEO" || controller == "MPC") && pipeline_cfg_.estimator_cfg.type == "External" &&
-	       pipeline_cfg_.bridge_cfg.type == "External" &&
+bool PilotParams::usesExternalControl() const {
+	return pipeline_cfg_.estimator_cfg.type == "External" && pipeline_cfg_.bridge_cfg.type == "External" &&
 	       (pipeline_cfg_.inner_controller_cfg.type.empty() || pipeline_cfg_.inner_controller_cfg.type == "None") &&
 	       (guard_cfg_.type.empty() || guard_cfg_.type == "None");
 }
 
-bool PilotParams::valid() const { return usesRatesThrustModel() ? quad_.validRatesThrust() : quad_.valid(); }
+bool PilotParams::usesRatesThrustModel() const { return usesExternalControl() && pipeline_cfg_.outer_controller_cfg.type == "GEO"; }
+
+bool PilotParams::valid() const {
+	if (usesRatesThrustModel()) return quad_.validRatesThrust();
+	if (usesExternalControl() && pipeline_cfg_.outer_controller_cfg.type == "MPC") return quad_.validRotorThrust();
+	return quad_.valid();
+}
 
 bool PilotParams::createEstimator(std::shared_ptr<EstimatorBase>& estimator,
                                   const ModuleConfig& config) const {

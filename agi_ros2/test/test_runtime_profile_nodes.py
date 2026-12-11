@@ -19,19 +19,7 @@ from rcl_interfaces.srv import SetParameters
 from std_msgs.msg import String
 
 from test_node_pipeline import BIN, Harness
-from test_runtime_config import ROOT, runtime
-
-
-class RuntimeDumper(yaml.SafeDumper):
-    """The agilib reader accepts block mappings and flow sequences."""
-
-
-RuntimeDumper.add_representer(list, lambda dumper, value:
-                             dumper.represent_sequence('tag:yaml.org,2002:seq', value, flow_style=True))
-
-
-def dump_profile(document):
-    return yaml.dump(document, Dumper=RuntimeDumper, default_flow_style=False)
+from test_runtime_config import ROOT, dump_profile, runtime, synthetic_hardware_profile
 
 
 class RuntimeProfileNodes(unittest.TestCase):

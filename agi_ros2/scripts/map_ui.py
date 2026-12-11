@@ -56,7 +56,7 @@ def clean_json(value):
 TUNING_GROUPS = {
     'trajectory': ('go_to_pose_max_vel', 'go_to_pose_max_acc'),
     'mpc': ('Q_pos_x', 'Q_pos_y', 'Q_pos_z', 'Q_att_x', 'Q_att_y', 'Q_att_z',
-            'Q_vel', 'R_collective_thrust', 'R_body_rates', 'exp_decay'),
+            'Q_vel', 'Q_omega_xy', 'Q_omega_z', 'R', 'exp_decay'),
 }
 TUNING_METADATA = ('mode', 'controller_type', 'clock_id', 'control_session_start')
 
@@ -80,9 +80,10 @@ def tuning_patch(payload):
     for name, value in values.items():
         if name not in TUNING_GROUPS[group]:
             raise ValueError('未知参数: ' + name)
-        if name == 'R_body_rates' or (name == 'Q_vel' and isinstance(value, list)):
-            if not isinstance(value, list) or len(value) != 3 or not finite(*value) or min(value) < 0:
-                raise ValueError(name + ' 需要三个有限非负数，顺序 x/y/z')
+        if isinstance(value, list):
+            length = {'Q_vel': 3, 'Q_omega_xy': 2, 'R': 4}.get(name)
+            if len(value) != length or not finite(*value) or min(value) < 0:
+                raise ValueError(name + ' 数组长度或权重无效')
             value = [float(v) for v in value]
         else:
             if not finite(value) or value < 0 or (value == 0 and (group == 'trajectory' or name == 'exp_decay')):

@@ -3,16 +3,12 @@
 #include <cmath>
 #include <stdexcept>
 
-#include "agilib/math/gravity.hpp"
+#include "agilib/types/quadrotor.hpp"
 
 namespace agi::acados {
 
-MpcWrapper::MpcWrapper()
-        : _online_params(Matrix<NP, N + 1>::Zero()),
-          _lower_input_bounds(0.0, -10.0, -10.0, -4.0),
-          _upper_input_bounds(30.0, 10.0, 10.0, 4.0),
-          _logger("MPC wrapper") {
-	_online_params.row(0).setOnes();
+MpcWrapper::MpcWrapper() : _online_params(Matrix<NP, N + 1>::Zero()), _logger("MPC wrapper") {
+	_online_params.row(Q_REF).setOnes();
 	_capsule = drone_model_acados_create_capsule();
 	if (!_capsule) throw std::runtime_error("Could not allocate acados capsule");
 	const int status = drone_model_acados_create(_capsule);
@@ -20,7 +16,7 @@ MpcWrapper::MpcWrapper()
 		drone_model_acados_free(_capsule);
 		drone_model_acados_free_capsule(_capsule);
 		_capsule = nullptr;
-		throw std::runtime_error("Could not create collective-thrust/body-rate acados solver");
+		throw std::runtime_error("Could not create single-rotor-thrust acados solver");
 	}
 	_nlp_config = drone_model_acados_get_nlp_config(_capsule);
 	_nlp_dims = drone_model_acados_get_nlp_dims(_capsule);
@@ -31,7 +27,7 @@ MpcWrapper::MpcWrapper()
 	Vector<NX> initial_state = Vector<NX>::Zero();
 	initial_state(STATEATT) = 1.0;
 	setStatesPred(initial_state.replicate(1, N + 1));
-	setInputsPred(Vector<NU>(G, 0.0, 0.0, 0.0).replicate(1, N));
+	setInputsPred(Matrix<NU, N>::Zero());
 }
 
 MpcWrapper::~MpcWrapper() {
@@ -49,37 +45,31 @@ void MpcWrapper::setInitialState(const Vector<NX>& state) {
 	ocp_nlp_constraints_model_set(_nlp_config, _nlp_dims, _nlp_in, 0, "ubx", initial_state.data());
 }
 
-void MpcWrapper::setBodyRateConstraints(const Vector<3>& lower_bound, const Vector<3>& upper_bound) {
-	if (!lower_bound.allFinite() || !upper_bound.allFinite() || (lower_bound.array() > upper_bound.array()).any()) {
-		throw std::invalid_argument("MPC body-rate bounds must be finite and ordered");
-	}
-	_lower_input_bounds.tail<3>() = lower_bound;
-	_upper_input_bounds.tail<3>() = upper_bound;
-	_constraints_dirty = true;
-}
+void MpcWrapper::setQuadrotor(const Quadrotor& quad) {
+	_online_params.row(MASS).setConstant(quad.m_);
+	_online_params.middleRows<3>(DRAG_1).colwise() = quad.aero_coeff_1_;
+	_online_params.middleRows<3>(DRAG_3).colwise() = quad.aero_coeff_3_;
+	_online_params.row(DRAG_H).setConstant(quad.aero_coeff_h_);
+	_online_params.middleRows<4>(ARM_X).colwise() = quad.t_BM_.row(0).transpose();
+	_online_params.middleRows<4>(ARM_Y).colwise() = quad.t_BM_.row(1).transpose();
+	_online_params.row(KAPPA).setConstant(quad.kappa_);
+	_online_params.middleRows<3>(INERTIA).colwise() = quad.J_.diagonal();
 
-void MpcWrapper::setThrustConstraints(const Scalar lower_bound, const Scalar upper_bound) {
-	if (!std::isfinite(lower_bound) || !std::isfinite(upper_bound) || lower_bound < 0.0 || upper_bound <= lower_bound) {
-		throw std::invalid_argument("MPC collective-acceleration bounds must be finite, nonnegative and ordered");
-	}
-	_lower_input_bounds(COLLECTIVE) = lower_bound;
-	_upper_input_bounds(COLLECTIVE) = upper_bound;
-	_constraints_dirty = true;
-}
-
-void MpcWrapper::updateInputConstraints() {
-	if (!_constraints_dirty) return;
+	Vector<NU> min_thrust = Vector<NU>::Constant(quad.thrust_min_);
+	Vector<NU> max_thrust = Vector<NU>::Constant(quad.thrust_max_);
+	Vector<3> min_rate = -quad.omega_max_;
+	Vector<3> max_rate = quad.omega_max_;
 	for (int i = 0; i < N; ++i) {
-		ocp_nlp_constraints_model_set(_nlp_config, _nlp_dims, _nlp_in, i, "lbu", _lower_input_bounds.data());
-		ocp_nlp_constraints_model_set(_nlp_config, _nlp_dims, _nlp_in, i, "ubu", _upper_input_bounds.data());
+		ocp_nlp_constraints_model_set(_nlp_config, _nlp_dims, _nlp_in, i, "lbu", min_thrust.data());
+		ocp_nlp_constraints_model_set(_nlp_config, _nlp_dims, _nlp_in, i, "ubu", max_thrust.data());
+		ocp_nlp_constraints_model_set(_nlp_config, _nlp_dims, _nlp_in, i + 1, "lbx", min_rate.data());
+		ocp_nlp_constraints_model_set(_nlp_config, _nlp_dims, _nlp_in, i + 1, "ubx", max_rate.data());
 	}
-	_constraints_dirty = false;
 }
 
 int MpcWrapper::update(const Vector<NX>& state) {
-	if (!state.allFinite()) return ACADOS_FAILURE;
+	if (!state.allFinite() || _online_params(MASS, 0) <= 0.0) return ACADOS_FAILURE;
 	updateOnlineParams();
-	updateInputConstraints();
 	int rti_phase = 0;
 	ocp_nlp_solver_opts_set(_nlp_config, _nlp_opts, "rti_phase", &rti_phase);
 
@@ -111,6 +101,7 @@ void MpcWrapper::setReference(const Vector<NX>& state_ref, const Vector<NU>& inp
 	Vector<NY> reference = Vector<NY>::Zero();
 	reference.segment<3>(REFPOS) = state_ref.segment<3>(STATEPOS);
 	reference.segment<3>(REFVEL) = state_ref.segment<3>(STATEVEL);
+	reference.segment<3>(REFOME) = state_ref.segment<3>(STATEOME);
 	reference.tail<NU>() = input_ref;
 	setQuaternionReference(state_ref.segment<4>(STATEATT), i);
 	ocp_nlp_cost_model_set(_nlp_config, _nlp_dims, _nlp_in, i, "yref", reference.data());
@@ -121,6 +112,7 @@ void MpcWrapper::setReferenceN(const Vector<NX>& state_ref) {
 	Vector<NYN> reference = Vector<NYN>::Zero();
 	reference.segment<3>(REFPOS) = state_ref.segment<3>(STATEPOS);
 	reference.segment<3>(REFVEL) = state_ref.segment<3>(STATEVEL);
+	reference.segment<3>(REFOME) = state_ref.segment<3>(STATEOME);
 	setQuaternionReference(state_ref.segment<4>(STATEATT), N);
 	ocp_nlp_cost_model_set(_nlp_config, _nlp_dims, _nlp_in, N, "yref", reference.data());
 }
@@ -141,7 +133,7 @@ void MpcWrapper::setCostN(const Matrix<NYN, NYN>& weight, const Scalar gamma) {
 	ocp_nlp_cost_model_set(_nlp_config, _nlp_dims, _nlp_in, N, "W", mutable_weight.data());
 }
 
-void MpcWrapper::setQuaternionReference(const Vector<4>& attitude, const int i) { _online_params.col(i).head<4>() = attitude; }
+void MpcWrapper::setQuaternionReference(const Vector<4>& attitude, const int i) { _online_params.col(i).segment<4>(Q_REF) = attitude; }
 
 void MpcWrapper::setDisturbance(const Vector<3>& disturbance) { _online_params.bottomRows<3>().colwise() = disturbance; }
 

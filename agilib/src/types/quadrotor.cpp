@@ -117,44 +117,7 @@ bool Quadrotor::load(const Yaml& node) {
   node["inertia"].getIfDefined(J_diag);
   J_ = J_diag.asDiagonal();
   J_inv_ = J_.inverse();
-  if (node["arm_length"].isDefined()) {
-    // Sanity check
-    if (node["rotors_config"].isDefined()) {
-      if (node["rotors_config"].as<std::string>() == "plus") {
-        throw ParameterException(
-          "Parameter \"arm_length\" cannot be used with \"+\" configuration. "
-          "Use \"t_BM\" or \"tbm_XX\" instead.");
-      }
-    }
-
-    const Scalar l = node["arm_length"].as<Scalar>();
-    t_BM_ =
-      sqrt(0.5) * l *
-      (Matrix<3, 4>() << 1, -1, -1, 1, -1, 1, -1, 1, 0, 0, 0, 0).finished();
-
-  } else if (node["t_BM"].isDefined()) {
-    node["t_BM"] >> t_BM_;
-  } else if (node["tbm_fr"].isDefined() && node["tbm_bl"].isDefined() &&
-             node["tbm_br"].isDefined() && node["tbm_fl"].isDefined()) {
-    t_BM_(0, 0) = node["tbm_fr"][0].as<Scalar>();
-    t_BM_(1, 0) = node["tbm_fr"][1].as<Scalar>();
-    t_BM_(2, 0) = node["tbm_fr"][2].as<Scalar>();
-
-    t_BM_(0, 1) = node["tbm_bl"][0].as<Scalar>();
-    t_BM_(1, 1) = node["tbm_bl"][1].as<Scalar>();
-    t_BM_(2, 1) = node["tbm_bl"][2].as<Scalar>();
-
-    t_BM_(0, 2) = node["tbm_br"][0].as<Scalar>();
-    t_BM_(1, 2) = node["tbm_br"][1].as<Scalar>();
-    t_BM_(2, 2) = node["tbm_br"][2].as<Scalar>();
-
-    t_BM_(0, 3) = node["tbm_fl"][0].as<Scalar>();
-    t_BM_(1, 3) = node["tbm_fl"][1].as<Scalar>();
-    t_BM_(2, 3) = node["tbm_fl"][2].as<Scalar>();
-
-  } else {
-    return false;
-  }
+	if (!loadRotorGeometry(node)) return false;
 
   motor_omega_min_ = node["motor_omega_min"].as<Scalar>();
   motor_omega_max_ = node["motor_omega_max"].as<Scalar>();
@@ -184,6 +147,34 @@ bool Quadrotor::load(const Yaml& node) {
   return valid();
 }
 
+bool Quadrotor::loadRotorGeometry(const Yaml& node) {
+	if (node["arm_length"].isDefined()) {
+		if (node["rotors_config"].isDefined() && node["rotors_config"].as<std::string>() == "plus") {
+			throw ParameterException("A plus configuration requires t_BM or explicit motor offsets");
+		}
+		const Scalar length = node["arm_length"].as<Scalar>();
+		if (!std::isfinite(length) || length <= 0.0) return false;
+		t_BM_ = std::sqrt(0.5) * length * (Matrix<3, 4>() << 1, -1, -1, 1, -1, 1, -1, 1, 0, 0, 0, 0).finished();
+	} else if (node["t_BM"].isDefined()) {
+		const auto offsets = node["t_BM"];
+		if (!offsets.isSequence() || (offsets.size() != 12 && offsets.size() != 3)) return false;
+		if (offsets.size() == 3) {
+			for (int row = 0; row < 3; ++row) {
+				if (!offsets[row].isSequence() || offsets[row].size() != 4) return false;
+			}
+		}
+		offsets >> t_BM_;
+	} else {
+		int rotor = 0;
+		for (const char* key : {"tbm_fr", "tbm_bl", "tbm_br", "tbm_fl"}) {
+			Vector<3> offset;
+			if (!node[key].isSequence() || node[key].size() != 3 || !node[key].getIfDefined(offset)) return false;
+			t_BM_.col(rotor++) = offset;
+		}
+	}
+	return true;
+}
+
 bool Quadrotor::loadRatesThrust(const Yaml& node) {
 	const Scalar unknown = std::numeric_limits<Scalar>::quiet_NaN();
 	m_ = thrust_min_ = thrust_max_ = unknown;
@@ -199,7 +190,7 @@ bool Quadrotor::loadRatesThrust(const Yaml& node) {
 	aero_coeff_3_.setConstant(unknown);
 	aero_coeff_h_ = unknown;
 	if (!node["mass"].getIfDefined(m_) || !node["thrust_min"].getIfDefined(thrust_min_) ||
-	    !node["thrust_max"].getIfDefined(thrust_max_) || node["omega_max"].size() != 3 ||
+	    !node["thrust_max"].getIfDefined(thrust_max_) || !node["omega_max"].isSequence() || node["omega_max"].size() != 3 ||
 	    !node["omega_max"].getIfDefined(omega_max_)) {
 		return false;
 	}
@@ -210,6 +201,38 @@ bool Quadrotor::validRatesThrust() const {
 	return std::isfinite(m_) && m_ > 0.0 && m_ < 100.0 && std::isfinite(thrust_min_) && thrust_min_ >= 0.0 &&
 	       std::isfinite(thrust_max_) && thrust_max_ > thrust_min_ && omega_max_.allFinite() &&
 	       (omega_max_.array() > 0.0).all() && std::isfinite(collective_thrust_max());
+}
+
+bool Quadrotor::loadRotorThrust(const Yaml& node) {
+	Vector<3> inertia;
+	if (!loadRatesThrust(node) || !node["inertia"].isSequence() || node["inertia"].size() != 3 ||
+	    !node["inertia"].getIfDefined(inertia) || !inertia.allFinite() || (inertia.array() <= 0).any() ||
+	    !node["kappa"].getIfDefined(kappa_) || !loadRotorGeometry(node)) {
+		return false;
+	}
+	J_ = inertia.asDiagonal();
+	J_inv_ = inertia.cwiseInverse().asDiagonal();
+	aero_coeff_1_.setZero();
+	aero_coeff_3_.setZero();
+	aero_coeff_h_ = 0.0;
+	if (node["aero_coeff_1"].isNode() || node["aero_coeff_3"].isNode()) return false;
+	node["aero_coeff_1"].getIfDefined(aero_coeff_1_);
+	node["aero_coeff_3"].getIfDefined(aero_coeff_3_);
+	node["aero_coeff_h"].getIfDefined(aero_coeff_h_);
+	return validRotorThrust();
+}
+
+bool Quadrotor::validRotorThrust() const {
+	return validRatesThrust() && J_.allFinite() && J_.isDiagonal() && (J_.diagonal().array() > 0).all() && J_inv_.allFinite() &&
+	       t_BM_.allFinite() && std::isfinite(kappa_) && kappa_ > 0 && getAllocationMatrix().fullPivLu().isInvertible() &&
+	       aero_coeff_1_.allFinite() && (aero_coeff_1_.array() >= 0).all() && aero_coeff_3_.allFinite() &&
+	       (aero_coeff_3_.array() >= 0).all() && std::isfinite(aero_coeff_h_) && aero_coeff_h_ >= 0;
+}
+
+Vector<3> Quadrotor::aeroForceBody(const Vector<3>& velocity_body) const {
+	Vector<3> force = aero_coeff_1_.cwiseProduct(velocity_body) + (aero_coeff_3_.array() * velocity_body.array().cube()).matrix();
+	force.z() -= aero_coeff_h_ * velocity_body.head<2>().squaredNorm();
+	return force;
 }
 
 bool Quadrotor::valid() const {

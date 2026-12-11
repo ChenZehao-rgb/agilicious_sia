@@ -1,18 +1,16 @@
-# Collective-thrust/body-rate MPC generator
+# Single-rotor-thrust MPC generator
 
-The checked-in solver uses an **ideal flight-controller inner loop**:
+The solver predicts rigid-body motion over 20 intervals of 50 ms.
 
-- State `x = [p_ENU(3), q_wxyz_body_to_world(4), v_ENU(3)]`, `NX=10`.
-- Control `u = [c, omega_FLU(3)]`, `NU=4`, where `c = total_thrust / mass` is in m/s² and rates are in rad/s.
-- Dynamics: `p_dot=v`, `q_dot=0.5*q*[0,omega]`, `v_dot=R(q)*[0,0,c]+[0,0,-9.8066]+d_ENU`.
-- Online parameters are `[q_ref(4), d_ENU(3)]`, `NP=7`. The additive acceleration in m/s² defaults to zero.
-- Cost residual `[p(3), attitude_error(3), v(3), c, omega(3)]`: `NY=13`, terminal `NYN=9`.
-- The 20 control intervals cover 1 second. All four control components have runtime bounds; only the initial state is fixed.
+- The 13 states are ENU position, body-to-world quaternion (wxyz), ENU velocity and FLU body rates.
+- The four controls are rotor thrusts in newtons, ordered front-right, back-left, back-right and front-left.
+- Each rotor contributes a body moment through its arm and signed yaw reaction. The Euler equation uses the diagonal body inertia.
+- The world acceleration combines rotor thrust, body-frame aerodynamic drag, gravity and an additive external ENU acceleration estimate in m/s².
+- The 27 online parameters comprise mass, reference quaternion, seven drag coefficients, four arm X and four arm Y coordinates, yaw moment per newton, three inertias and three disturbance components.
+- The stage cost tracks position, three-component attitude error, velocity, body rates and rotor thrusts (16 residuals). The terminal cost tracks the 12 state residuals.
+- Per-rotor thrust limits apply at all control stages, and body-rate limits apply at predicted states 1 through 20. The initial state is fixed to the measurement.
 
-The model has no rotor-force states, inertia, arm geometry, reaction-torque coefficient, aerodynamic coefficients,
-motor time constant, or identified body-rate tracking delay. It assumes commanded body rate and mass-normalized
-collective thrust are applied immediately. Physical flight-controller response still requires measurement and validation.
-Mass remains necessary outside this predictor to convert total-thrust limits and the physical output into compatible units.
+The runtime wrapper supplies vehicle parameters from the selected profile. The controller derives collective thrust from the first four forces and sends the next predicted body rates to the Betaflight rate loop. Rotor speed dynamics and the Betaflight inner-loop response are outside this predictor.
 
 `drone_model.py` is the source of truth. Do not edit the generated C files manually.
 `acados_build_copy.sh` generates and compiles in a temporary directory, checks model equations and solver hover,
@@ -60,7 +58,7 @@ PYTHONPATH=/tmp/agi_rate_mpc_python:agilib/externals/acados-src/interfaces/acado
   python3 agilib/externals/acados_code_generator/drone_model.py --check-model-only
 ```
 
-The model checks cover hover force units, yaw-rate quaternion kinematics, and tilted-thrust acceleration.
+The model checks cover hover force units, all four single-rotor moment signs, yaw quaternion kinematics, tilted thrust, aerodynamic drag and ENU disturbance injection.
 The staging solver check verifies five successful hover solves and the full-horizon steady state.
 Controller/reference/bounds/quaternion-regression tests belong to `agilib/tests/controller/controller_mpc_test.cpp`.
 Software checks do not establish CM5 timing, flight-controller tracking bandwidth, or flight readiness.

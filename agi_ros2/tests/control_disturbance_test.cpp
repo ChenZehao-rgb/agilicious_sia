@@ -13,7 +13,7 @@ TEST(ControlDisturbance, IntegratesConfirmedThrustChangesAndMeasuredAttitude) {
 	const agi::Vector<3> d(0.8, -0.5, 0.4);
 	for (double epoch : {12.0, 320000.0}) {
 		// A simulated /clock and a host monotonic clock can have unrelated origins.
-		ControlDisturbance filter;
+		ControlDisturbance filter{agi::Quadrotor()};
 		const agi::Quaternion tilt(Eigen::AngleAxisd(0.25, agi::Vector<3>::UnitY()));
 		agi::Vector<3> position = kZero, velocity = kZero;
 		filter.issued(1, epoch, agi::G);
@@ -42,8 +42,28 @@ TEST(ControlDisturbance, IntegratesConfirmedThrustChangesAndMeasuredAttitude) {
 	}
 }
 
+TEST(ControlDisturbance, ModeledBodyDragIsExcludedFromEstimatedDisturbance) {
+	agi::Quadrotor quad;
+	quad.m_ = 2.0;
+	quad.aero_coeff_1_ << 0.4, 0.6, 0.2;
+	quad.aero_coeff_3_ << 0.1, 0.2, 0.3;
+	quad.aero_coeff_h_ = 0.05;
+	ControlDisturbance filter(quad);
+	const agi::Quaternion attitude(Eigen::AngleAxisd(0.5, agi::Vector<3>::UnitZ()));
+	const agi::Vector<3> velocity = attitude * agi::Vector<3>(2, -1, 0);
+	// Constant velocity under an external acceleration that balances drag.
+	const agi::Vector<3> disturbance = attitude * agi::Vector<3>(1.6, -0.8, -0.25) / quad.m_;
+	for (int i = 0; i < 400; ++i) {
+		const double time = 10.0 + i * 0.01;
+		filter.issued(i, time, agi::G);
+		filter.confirm(i, time, true);
+		EXPECT_EQ(filter.update(time, velocity * (i * 0.01), velocity, attitude, kZero, kZero), i > 0);
+	}
+	EXPECT_LT((filter.disturbance() - disturbance).norm(), 0.005);
+}
+
 TEST(ControlDisturbance, MissingOrRejectedReceiptsNeverBecomeKnownInput) {
-	ControlDisturbance filter;
+	ControlDisturbance filter{agi::Quadrotor()};
 	const auto sample = [&](double time) { return filter.update(time, kZero, kZero, kLevel, kZero, kZero); };
 	filter.issued(1, 1.0, agi::G);
 	filter.confirm(1, 1.0, true);
@@ -72,7 +92,7 @@ TEST(ControlDisturbance, MissingOrRejectedReceiptsNeverBecomeKnownInput) {
 }
 
 TEST(ControlDisturbance, RepeatedSamplesAndClockRegressionsDoNotAdvanceTheFilter) {
-	ControlDisturbance filter;
+	ControlDisturbance filter{agi::Quadrotor()};
 	filter.issued(1, 10.0, agi::G);
 	filter.confirm(1, 10.0, true);
 	EXPECT_FALSE(filter.update(10.0, kZero, kZero, kLevel, kZero, kZero));

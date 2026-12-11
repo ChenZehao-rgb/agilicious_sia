@@ -1,11 +1,4 @@
-"""Generate the ideal-inner-loop collective-thrust/body-rate MPC.
-
-State: [position_ENU(3), quaternion_wxyz_body_to_world(4), velocity_ENU(3)].
-Input: [collective_acceleration_m_s2, body_rate_FLU_rad_s(3)].
-Online parameters are the reference quaternion and an ENU acceleration disturbance. The downstream
-flight controller is assumed to track body-rate and collective commands
-instantaneously; no measured motor or closed-loop delay is claimed here.
-"""
+"""Generate the single-rotor-thrust rigid-body MPC with an external ENU disturbance."""
 
 import argparse
 
@@ -22,6 +15,15 @@ from acados_template import AcadosModel, AcadosOcp, AcadosOcpSolver
 GRAVITY = 9.8066
 HORIZON_STEPS = 20
 HORIZON_SECONDS = 1.0
+
+# Generation and equation-check fixture. The controller supplies its own vehicle at runtime.
+DEFAULT_PARAMETERS = np.r_[
+    0.752, [1.0, 0.0, 0.0, 0.0], np.zeros(7),
+    [0.075, -0.075, -0.075, 0.075], [-0.1, 0.1, -0.1, 0.1],
+    0.022, [0.0025, 0.0021, 0.0043], np.zeros(3),
+]
+HOVER_STATE = np.r_[np.zeros(3), [1.0, 0.0, 0.0, 0.0], np.zeros(6)]
+HOVER_THRUSTS = np.full(4, DEFAULT_PARAMETERS[0] * GRAVITY / 4)
 
 
 def quat_mult(q1, q2):
@@ -54,24 +56,37 @@ def drone_model():
     position = ca.SX.sym("position", 3)
     attitude = ca.SX.sym("attitude", 4)
     velocity = ca.SX.sym("velocity", 3)
-    collective = ca.SX.sym("collective_acceleration")
     bodyrates = ca.SX.sym("bodyrates", 3)
+    thrusts = ca.SX.sym("rotor_thrust_N", 4)
+    mass = ca.SX.sym("mass")
     reference_attitude = ca.SX.sym("reference_attitude", 4)
+    drag = ca.SX.sym("drag", 7)
+    arm_x = ca.SX.sym("arm_x", 4)
+    arm_y = ca.SX.sym("arm_y", 4)
+    kappa = ca.SX.sym("kappa")
+    inertia = ca.SX.sym("inertia_diagonal", 3)
     disturbance = ca.SX.sym("disturbance_enu", 3)
 
-    model.x = ca.vertcat(position, attitude, velocity)
-    model.xdot = ca.SX.sym("state_derivative", 10)
-    model.u = ca.vertcat(collective, bodyrates)
+    velocity_body = rotate_quat(ca.vertcat(attitude[0], -attitude[1:4]), velocity)
+    drag_body = drag[:3] * velocity_body + drag[3:6] * velocity_body**3
+    drag_body[2] -= drag[6] * ca.dot(velocity_body[:2], velocity_body[:2])
+    force_body = ca.vertcat(0, 0, ca.sum1(thrusts)) - drag_body
+    # FLU motor order is front-right, back-left, back-right, front-left.
+    moment = ca.vertcat(ca.dot(arm_y, thrusts), -ca.dot(arm_x, thrusts),
+                        kappa * ca.dot(ca.DM([-1, -1, 1, 1]), thrusts))
+    model.x = ca.vertcat(position, attitude, velocity, bodyrates)
+    model.xdot = ca.SX.sym("state_derivative", 13)
+    model.u = thrusts
     model.z = ca.SX.sym("algebraic", 0)
-    model.p = ca.vertcat(reference_attitude, disturbance)
+    model.p = ca.vertcat(mass, reference_attitude, drag, arm_x, arm_y, kappa, inertia, disturbance)
     model.f_expl_expr = ca.vertcat(
         velocity,
         0.5 * quat_mult(attitude, ca.vertcat(0, bodyrates)),
-        rotate_quat(attitude, ca.vertcat(0, 0, collective))
-        + ca.DM([0.0, 0.0, -GRAVITY]) + disturbance,
+        rotate_quat(attitude, force_body) / mass + ca.DM([0, 0, -GRAVITY]) + disturbance,
+        (moment - ca.cross(bodyrates, inertia * bodyrates)) / inertia,
     )
     model.f_impl_expr = model.xdot - model.f_expl_expr
-    state_residual = ca.vertcat(position, quat_error(attitude, reference_attitude), velocity)
+    state_residual = ca.vertcat(position, quat_error(attitude, reference_attitude), velocity, bodyrates)
     model.cost_y_expr = ca.vertcat(state_residual, model.u)
     model.cost_y_expr_e = state_residual
     return model
@@ -81,23 +96,27 @@ def acados_settings(N=HORIZON_STEPS, Tf=HORIZON_SECONDS):
     ocp = AcadosOcp()
     ocp.model = drone_model()
     ocp.dims.N = N
-    ocp.parameter_values = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    ocp.parameter_values = DEFAULT_PARAMETERS.copy()
 
-    # Generation defaults only. Runtime configuration replaces all four bounds.
-    # The first bound is T/m in m/s^2; the remaining three are body rates in rad/s.
+    ocp.constraints.x0 = HOVER_STATE.copy()
+    ocp.constraints.idxbx = np.arange(10, 13, dtype=np.int64)
+    ocp.constraints.lbx = np.array([-10.0, -10.0, -4.0])
+    ocp.constraints.ubx = -ocp.constraints.lbx
+    ocp.constraints.idxbx_e = ocp.constraints.idxbx.copy()
+    ocp.constraints.lbx_e = ocp.constraints.lbx.copy()
+    ocp.constraints.ubx_e = ocp.constraints.ubx.copy()
     ocp.constraints.idxbu = np.arange(4, dtype=np.int64)
-    ocp.constraints.lbu = np.array([0.0, -10.0, -10.0, -4.0])
-    ocp.constraints.ubu = np.array([30.0, 10.0, 10.0, 4.0])
-    ocp.constraints.x0 = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    ocp.constraints.lbu = np.zeros(4)
+    ocp.constraints.ubu = np.full(4, 8.5)
 
     ocp.cost.cost_type = "NONLINEAR_LS"
     ocp.cost.cost_type_e = "NONLINEAR_LS"
-    state_weights = np.diag([100.0, 100.0, 100.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    state_weights = np.diag([100.0] * 3 + [1.0] * 6 + [10.0] * 3)
     input_weights = np.diag([1.0, 1.0, 1.0, 1.0])
     ocp.cost.W = scipy.linalg.block_diag(state_weights, input_weights)
     ocp.cost.W_e = state_weights
-    ocp.cost.yref = np.concatenate([np.zeros(9), [GRAVITY, 0.0, 0.0, 0.0]])
-    ocp.cost.yref_e = np.zeros(9)
+    ocp.cost.yref = np.r_[np.zeros(12), HOVER_THRUSTS]
+    ocp.cost.yref_e = np.zeros(12)
 
     ocp.solver_options.tf = Tf
     ocp.solver_options.qp_solver = "PARTIAL_CONDENSING_HPIPM"
@@ -108,33 +127,50 @@ def acados_settings(N=HORIZON_STEPS, Tf=HORIZON_SECONDS):
 
 
 def check_model(model):
-    """Check physical units, quaternion kinematics and cost dimensions before copying C."""
-    assert (model.x.size1(), model.u.size1(), model.p.size1()) == (10, 4, 7)
-    assert (model.cost_y_expr.size1(), model.cost_y_expr_e.size1()) == (13, 9)
+    assert (model.x.size1(), model.u.size1(), model.p.size1()) == (13, 4, 27)
+    assert (model.cost_y_expr.size1(), model.cost_y_expr_e.size1()) == (16, 12)
     dynamics = ca.Function("check_dynamics", [model.x, model.u, model.p], [model.f_expl_expr])
-    parameters = np.array([1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    state = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    hover = np.array([GRAVITY, 0.0, 0.0, 0.0])
-    np.testing.assert_allclose(np.array(dynamics(state, hover, parameters)).ravel(), np.zeros(10), atol=1e-12)
-    rotating = hover.copy()
-    rotating[3] = 2.0
-    expected = np.zeros(10)
+    parameters = DEFAULT_PARAMETERS.copy()
+    state = HOVER_STATE.copy()
+    expected = np.zeros(13)
+
+    def check(thrusts):
+        np.testing.assert_allclose(np.array(dynamics(state, thrusts, parameters)).ravel(), expected, atol=1e-12)
+
+    check(HOVER_THRUSTS)
+    # Each motor's differential tests all three moment signs and the Newton input units independently.
+    for rotor, (roll, pitch, yaw) in enumerate([(-0.1, -0.075, -0.022), (0.1, 0.075, -0.022),
+                                                (-0.1, 0.075, 0.022), (0.1, -0.075, 0.022)]):
+        thrusts = HOVER_THRUSTS.copy()
+        thrusts[rotor] += 1.0
+        expected[9] = 1 / parameters[0]
+        expected[10:13] = np.array([roll, pitch, yaw]) / parameters[21:24]
+        check(thrusts)
+
+    expected.fill(0)
+    state[12] = 2.0
     expected[6] = 1.0
-    np.testing.assert_allclose(np.array(dynamics(state, rotating, parameters)).ravel(), expected, atol=1e-12)
+    check(HOVER_THRUSTS)
+    state[12] = 0
+    expected[6] = 0
     pitch = 0.2
     state[3:7] = [np.cos(pitch / 2), 0.0, np.sin(pitch / 2), 0.0]
-    expected[6] = 0.0
-    expected[7:10] = [GRAVITY * np.sin(pitch), 0.0, GRAVITY * (np.cos(pitch) - 1.0)]
-    np.testing.assert_allclose(np.array(dynamics(state, hover, parameters)).ravel(), expected, atol=1e-12)
-    parameters[4:] = [0.4, -0.6, 0.3]
-    expected[7:10] += parameters[4:]
-    np.testing.assert_allclose(np.array(dynamics(state, hover, parameters)).ravel(), expected, atol=1e-12)
-    print("Model checks passed: NX=10 NU=4 NP=7 NY=13 NYN=9; hover, yaw rate, tilted thrust and ENU disturbance.")
+    parameters[-3:] = [0.4, -0.6, 0.3]
+    expected[7:10] = parameters[-3:] + GRAVITY * np.array([np.sin(pitch), 0.0, np.cos(pitch) - 1.0])
+    check(HOVER_THRUSTS)
+
+    state[:] = HOVER_STATE
+    state[7:10] = [2.0, -1.0, 0.5]
+    expected[:3] = state[7:10]
+    parameters[5:12] = [0.2, 0.3, 0.4, 0.02, 0.03, 0.04, 0.1]
+    expected[7:10] = parameters[-3:] - np.array([0.56, -0.33, -0.295]) / parameters[0]
+    check(HOVER_THRUSTS)
+    print("Model checks passed: NX=13 NU=4 NP=27 NY=16 NYN=12; hover, rotor moments, tilt, yaw, drag and ENU disturbance.")
 
 
 def check_solver(solver):
-    state = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    hover = np.array([GRAVITY, 0.0, 0.0, 0.0])
+    state = HOVER_STATE
+    hover = HOVER_THRUSTS
     for stage in range(HORIZON_STEPS + 1):
         solver.set(stage, "x", state)
         if stage < HORIZON_STEPS:

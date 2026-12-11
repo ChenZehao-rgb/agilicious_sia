@@ -122,12 +122,36 @@ def checked_model(profile, controller=''):
     if (not finite(model.get('thrust_min')) or model['thrust_min'] < 0 or
             (finite(model.get('thrust_max')) and model['thrust_min'] >= model['thrust_max'])):
         invalid.append('thrust_min/max')
-    for key in ('omega_max',):
+    def vector(key, size):
         value = model.get(key)
-        if not isinstance(value, list) or len(value) != 3 or not all(finite(x) for x in value):
-            invalid.append(key)
-        elif any(x <= 0 for x in value):
-            invalid.append(key)
+        return isinstance(value, list) and len(value) == size and all(finite(x) for x in value)
+    if not vector('omega_max', 3) or any(x <= 0 for x in model['omega_max']):
+        invalid.append('omega_max')
+    if controller == 'MPC':
+        if not vector('inertia', 3) or any(x <= 0 for x in model['inertia']):
+            invalid.append('inertia')
+        if not finite(model.get('kappa')) or model['kappa'] <= 0:
+            invalid.append('kappa')
+        if 'arm_length' in model:
+            if not finite(model['arm_length']) or model['arm_length'] <= 0 or model.get('rotors_config') == 'plus':
+                invalid.append('arm_length')
+        elif 't_BM' in model:
+            geometry = model['t_BM']
+            if not (vector('t_BM', 12) or
+                    (isinstance(geometry, list) and len(geometry) == 3 and
+                     all(isinstance(row, list) and len(row) == 4 and all(finite(x) for x in row) for row in geometry))):
+                invalid.append('t_BM')
+        else:
+            for key in ('tbm_fr', 'tbm_bl', 'tbm_br', 'tbm_fl'):
+                if not vector(key, 3):
+                    invalid.append(key)
+        for key in ('aero_coeff_1', 'aero_coeff_3'):
+            value = model.get(key, 0.0)
+            if not ((finite(value) and value >= 0) or (vector(key, 3) and all(x >= 0 for x in value))):
+                invalid.append(key)
+        value = model.get('aero_coeff_h', 0.0)
+        if not finite(value) or value < 0:
+            invalid.append('aero_coeff_h')
     if invalid:
         raise ValueError('Missing or invalid measured pilot.quadrotor fields: ' + ', '.join(invalid) +
                          '; use diagnostic_only:=true before configuring the model')
@@ -332,7 +356,7 @@ def assemble(context, forced_shadow=False, sensor_only=False, msp_only=False):
         if sitl_mavlink:
             processes.append(node('msp_evidence.py', {
                 **evidence, 'runtime_config': str(path), 'use_sim_time': False, 'sitl_mavlink_receiver': True}))
-    controller_model = 'ideal_rate_thrust' if controller == 'MPC' else 'geometric_rate_thrust'
+    controller_model = 'single_rotor_thrust' if controller == 'MPC' else 'geometric_rate_thrust'
     actions = [LogInfo(msg=f'Runtime configuration: {path}; mode={mode}; navigation={navigation_source}; '
                            f'controller={controller}; controller_parameters={controller_parameters}; '
                            f'controller_model={controller_model}; '

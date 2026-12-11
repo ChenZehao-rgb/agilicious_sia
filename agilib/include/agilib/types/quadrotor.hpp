@@ -35,6 +35,9 @@ struct Quadrotor : public ParameterBase {
 	// The external rate loop only needs mass and command bounds. Unused physics stay unknown.
 	bool loadRatesThrust(const Yaml& node);
 	bool validRatesThrust() const;
+	bool loadRotorThrust(const Yaml& node);
+	bool validRotorThrust() const;
+	Vector<3> aeroForceBody(const Vector<3>& velocity_body) const;
 
   // Helpers to apply limits.
   Vector<4> clampThrust(const Vector<4> thrusts) const;
@@ -84,6 +87,9 @@ struct Quadrotor : public ParameterBase {
 
   // Forward-flight induced thrust variation fz -= c_h * (vx^2 + vy^2)
   Scalar aero_coeff_h_;
+
+private:
+	bool loadRotorGeometry(const Yaml& node);
 };
 
 }  // namespace agi

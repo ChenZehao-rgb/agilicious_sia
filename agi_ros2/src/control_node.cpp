@@ -21,8 +21,8 @@
 
 namespace agi_ros2 {
 namespace {
-constexpr std::array<const char*, 10> kMpcNames = {
-        "Q_pos_x", "Q_pos_y", "Q_pos_z", "Q_att_x", "Q_att_y", "Q_att_z", "Q_vel", "R_collective_thrust", "R_body_rates", "exp_decay"};
+constexpr std::array<const char*, 11> kMpcNames = {"Q_pos_x", "Q_pos_y",    "Q_pos_z",   "Q_att_x", "Q_att_y",  "Q_att_z",
+                                                   "Q_vel",   "Q_omega_xy", "Q_omega_z", "R",       "exp_decay"};
 constexpr double kUnknownTime = std::numeric_limits<double>::quiet_NaN();
 constexpr double kLandingHeight = 0.30;
 constexpr uint16_t kFcArmedFlag = 1u << 4;
@@ -99,7 +99,7 @@ ControlNode::ControlNode()
 	                            : agi::hardware::ReceiverPolicy::FreshSamples);
 	const auto mpc = _pilot->getMpcController();
 	if (mpc && mpc->getParameters()->disturbance_compensation_) {
-		_disturbance.emplace();
+		_disturbance.emplace(_params->quad_);
 		_output_timing_sub =
 		        create_subscription<msg::OutputTiming>("output_timing", 100, [this](msg::OutputTiming::ConstSharedPtr message) {
 			        if (message->clock_id != _clock_id || message->control_session_start != _session_start) return;
@@ -248,11 +248,13 @@ void ControlNode::getRuntimeParameters(const std::shared_ptr<rcl_interfaces::srv
 				value = rclcpp::Parameter(name, mpc->Q_att_[index - 3]);
 			else if (index == 6)
 				value = rclcpp::Parameter(name, std::vector<double>{mpc->Q_vel_[0], mpc->Q_vel_[1], mpc->Q_vel_[2]});
-			else if (index == 7)
-				value = rclcpp::Parameter(name, mpc->R_[0]);
-			else if (index == 8)
-				value = rclcpp::Parameter(name, std::vector<double>{mpc->R_[1], mpc->R_[2], mpc->R_[3]});
-			else if (index == 9)
+			else if (name == "Q_omega_xy")
+				value = rclcpp::Parameter(name, std::vector<double>{mpc->Q_omega_.x(), mpc->Q_omega_.y()});
+			else if (name == "Q_omega_z")
+				value = rclcpp::Parameter(name, mpc->Q_omega_.z());
+			else if (name == "R")
+				value = rclcpp::Parameter(name, std::vector<double>{mpc->R_[0], mpc->R_[1], mpc->R_[2], mpc->R_[3]});
+			else if (name == "exp_decay")
 				value = rclcpp::Parameter(name, mpc->exp_decay_);
 		}
 		response->values.push_back(value.get_parameter_value().to_value_msg());
@@ -307,16 +309,16 @@ void ControlNode::setRuntimeParameters(const std::shared_ptr<rcl_interfaces::srv
 			if (!is_trajectory && !candidate) throw std::invalid_argument("MPC unavailable for GEO");
 			const auto& value = parameter.value;
 			using Type = rcl_interfaces::msg::ParameterType;
-			if (name == "Q_vel" && value.type == Type::PARAMETER_DOUBLE_ARRAY) {
-				if (value.double_array_value.size() != 3)
-					throw std::invalid_argument("Q_vel requires three numeric elements x/y/z");
-				for (int i = 0; i < 3; ++i) candidate->Q_vel_[i] = value.double_array_value[i];
-				continue;
-			}
-			if (name == "R_body_rates") {
-				if (value.type != Type::PARAMETER_DOUBLE_ARRAY || value.double_array_value.size() != 3)
-					throw std::invalid_argument("R_body_rates requires three numeric elements x/y/z");
-				for (int i = 0; i < 3; ++i) candidate->R_[i + 1] = value.double_array_value[i];
+			if (value.type == Type::PARAMETER_DOUBLE_ARRAY) {
+				const auto& weights = value.double_array_value;
+				if (name == "Q_vel" && weights.size() == 3)
+					std::copy(weights.begin(), weights.end(), candidate->Q_vel_.data());
+				else if (name == "Q_omega_xy" && weights.size() == 2)
+					std::copy(weights.begin(), weights.end(), candidate->Q_omega_.data());
+				else if (name == "R" && weights.size() == 4)
+					std::copy(weights.begin(), weights.end(), candidate->R_.data());
+				else
+					throw std::invalid_argument("Unexpected weight array or length for " + name);
 				continue;
 			}
 			if (value.type != Type::PARAMETER_DOUBLE && value.type != Type::PARAMETER_INTEGER)
@@ -334,9 +336,13 @@ void ControlNode::setRuntimeParameters(const std::shared_ptr<rcl_interfaces::srv
 					candidate->Q_att_[index - 3] = number;
 				else if (index == 6)
 					candidate->Q_vel_.setConstant(number);
-				else if (index == 7)
-					candidate->R_[0] = number;
-				else if (index == 9)
+				else if (name == "Q_omega_xy")
+					candidate->Q_omega_.head<2>().setConstant(number);
+				else if (name == "Q_omega_z")
+					candidate->Q_omega_.z() = number;
+				else if (name == "R")
+					candidate->R_.setConstant(number);
+				else if (name == "exp_decay")
 					candidate->exp_decay_ = number;
 			}
 		}

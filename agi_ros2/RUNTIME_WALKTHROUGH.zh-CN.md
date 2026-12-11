@@ -65,10 +65,9 @@ MSP 证据节点会将缺失/过期电池数据置为不可用，health 心跳�
 → 核心节点只读 `controller` 参数 →
 [RuntimeConfig](/home/sia/agilicious_internal-main/agi_ros2/include/agi_ros2/runtime_config.h:26)
 → `PilotParams::load` → `PipelineConfig::load` → `ModuleConfig::loadIfUndefined`。
-MPC/GEO External 分支均使用
-[Quadrotor::loadRatesThrust](/home/sia/agilicious_internal-main/agilib/src/types/quadrotor.cpp:187)，只读取
-mass、omega_max、thrust_min/max，其余动力学量明确标记未知，完整 `Quadrotor::valid()` 不会通过。
-最小模型不能被内置动力学估计器误用。当前 MPC 已改为下述 rates/thrust 预测。
+当前 External 分支中，GEO 用 `loadRatesThrust` 读取质量和控制边界。
+MPC 用 `loadRotorThrust` 另外读取四桨几何、三轴惯量、偏航反扭矩系数和气动项。
+首拍总推力与下一预测点的角速度通过原接口交给飞控。见 [MPC 模型与扰动补偿](README.md#单旋翼推力-mpc-与-betaflight-输出)。
 
 两种控制器都经过 HardwarePilot 的同一参考与准入生命周期。GEO 的 TimeSampler 采当前单点参考，
 [GEO 控制律](/home/sia/agilicious_internal-main/agilib/src/controller/geometric/controller_geo.cpp:35)
@@ -82,7 +81,7 @@ ROS2 路径禁止开启依赖 RPM 的 drag_compensation。当前 rates 命令没
 录包汇总增加 `controller` 统计及 controller_types，旧 `mpc` JSON 键标记为弃用别名。
 修改消息后必须统一重编译涉及的机器。选择 GEO 仍保留 acados 编译依赖，实际实机验证范围见 README。
 
-**直接优化 rates/thrust 的 MPC（2026-09-22，替代四电机模型）。**
+**历史实现：直接优化 rates/thrust 的 MPC（2026-09-22 至 2026-12-11 恢复单旋翼优化前）。**
 
 状态是位置、四元数、速度共 10 维；输入是质量归一化总推力和 FLU 机体角速度共 4 维。
 [生成模型](/home/sia/agilicious_internal-main/agilib/externals/acados_code_generator/drone_model.py:51)

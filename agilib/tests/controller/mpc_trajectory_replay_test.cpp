@@ -51,10 +51,21 @@ TEST_P(MpcTrajectoryReplay, OriginalTimeBase) {
 			if (++failures <= 3) ADD_FAILURE() << path.filename() << " failed at t=" << t;
 			continue;
 		}
-		ASSERT_FALSE(prediction.empty());
-		ASSERT_TRUE(prediction.front().input.isRatesThrust());
-		ASSERT_FALSE(prediction.front().input.isSingleRotorThrusts());
-		ASSERT_GE(prediction.front().input.collective_thrust, 0.0);
+		ASSERT_EQ(prediction.size(), static_cast<std::size_t>(controller.horizonLength()));
+		ASSERT_TRUE(prediction.front().input.omega.isApprox(pilot.quad_.clampBodyrates(prediction[1].state.w), 1e-10));
+		for (std::size_t stage = 0; stage < prediction.size(); ++stage) {
+			const Setpoint& point = prediction[stage];
+			ASSERT_TRUE(point.state.valid());
+			ASSERT_TRUE(point.input.isRatesThrust());
+			ASSERT_TRUE(point.input.isSingleRotorThrusts());
+			ASSERT_TRUE((point.input.thrusts.array() >= pilot.quad_.thrust_min_).all());
+			ASSERT_TRUE((point.input.thrusts.array() <= pilot.quad_.thrust_max_).all());
+			ASSERT_DOUBLE_EQ(point.input.collective_thrust, point.input.thrusts.sum() / pilot.quad_.m_);
+			ASSERT_TRUE((point.input.omega.array().abs() <= pilot.quad_.omega_max_.array()).all());
+			if (stage > 0) {
+				ASSERT_TRUE((point.state.w.array().abs() <= pilot.quad_.omega_max_.array() + 1e-5).all());
+			}
+		}
 	}
 	std::sort(durations.begin(), durations.end());
 	RecordProperty("trajectory", GetParam());

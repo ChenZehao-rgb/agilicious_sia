@@ -20,7 +20,8 @@ struct MpcParameters : public ParameterBase {
 	Vector<3> Q_pos_;
 	Vector<3> Q_att_;
 	Vector<3> Q_vel_;
-	// Weights for [collective acceleration (m/s^2), body rates x/y/z (rad/s)].
+	Vector<3> Q_omega_;
+	// Rotor-force input weights in front-right, back-left, back-right, front-left order.
 	Vector<4> R_;
 	Scalar exp_decay_;
 

@@ -118,13 +118,13 @@ GEO 使用位置/速度反馈、参考加速度和 yaw，输出与 MPC 相同的
 | `filter_sampling_frequency`、`filter_cutoff_frequency` | 保留滤波参数，Hz；关闭补偿的最小模型路径不运行电机/加速度滤波 |
 | `kprate` | 保留旧接口兼容；当前 Betaflight rates 输出不使用该增益，也不替代飞控 PID |
 
-当前 rates/thrust MPC 与 GEO 的机体最小数据均为 `mass`、`omega_max`、`thrust_min/max`。`omega_max` 为逐轴 rad/s；
+MPC 与 GEO 共用 `mass`、`omega_max`、`thrust_min/max`。`omega_max` 为逐轴 rad/s；
 推力字段继续沿用单电机等效 N 的单位，两种控制器的总推力被限制在 `[4*thrust_min, 4*thrust_max]` N。
 实机请根据所选推力映射和允许工作范围填写，而非直接把电机规格最大值当作测试范围；
 table 模式的整个总推力范围应落在计划带载电压下的标定包络内，输出端拒绝表外值、不外推。
 quadratic 模式的满输入推力是曲线尺度，也不自动成为控制器允许的推力上限。
-惯量、力臂、kappa、电机转速/时间常数/推力多项式在这两种 ROS2 外环模型中均不加载，可以省略；
-内部将未使用项标记为未知。Gazebo 的物理机体和旧内置动力学估计器仍需要自己的完整模型。
+MPC 还使用重心到各电机的力臂（机体前、左、上为正，单位 m）、三轴惯量（kg·m²）和偏航反扭矩系数 kappa（N·m/N）。
+大飞机的这三项留待实测。仿真使用 Iris 参数。电机转速、转速推力多项式和时间常数属于执行器模型，ROS2 外环以 N 为输入。
 
 GEO 仍要求真实质量、可用的本地 RC/推力映射、导航/融合质量、围栏及实体授权。
 配置里的 GEO 增益是调试起点，未通过本机体飞行验收；当前 rates 输出没有 jerk/角速度前馈和位置积分。
@@ -132,39 +132,32 @@ GEO 仍要求真实质量、可用的本地 RC/推力映射、导航/融合质�
 MPC 参数保留在 `parameter_sets.MPC`，具体模型与权重见下一节。
 选择 GEO 不会移除现有 acados 构建依赖。消息增加了控制器诊断字段，仿真机和伴随计算机需统一重编译。
 
-## MPC：直接优化总推力和机体角速度
+## 单旋翼推力 MPC 与 Betaflight 输出
 
-当前 MPC 的状态为 `x=[p(3),q(4),v(3)]`，输入为 `u=[c,ωx,ωy,ωz]`，
-其中 `c=T/m` 的单位为 m/s²，三轴角速度为机体 FLU rad/s：
+状态为 `[p_ENU, q, v_ENU, ω_FLU]`，控制量为四个旋翼的推力，单位 N。顺序是前右、后左、后右、前左。
+令 `A` 为从四桨推力到总力与机体力矩的分配矩阵，`Fd_B` 为机体系名义气动阻力项。
 
 ```text
+[T, τx, τy, τz] = A F
 p_dot = v
 q_dot = 0.5 * q ⊗ [0, ω]
-v_dot = R(q) * [0, 0, c] + [0, 0, -9.8066] + d_ENU
+v_dot = R(q) * ([0, 0, T] - Fd_B) / m + g_ENU + d_ENU
+ω_dot = J⁻¹ (τ - ω × Jω)
 ```
 
-控制周期仍为 10 ms，预测 20 个 50 ms 区间，总时域 1 s。acados 直接给出本周期的 `c` 和 `ω`；
-不再优化四个电机推力，也不再取下一预测状态的角速度作为当前命令。
-控制节点把 `c` 乘真实质量转成总推力 N，输出节点查电压—RC 油门表，角速度通过 ACTUAL rate 逆映射交给飞控。
-`Command.thrusts` 保持未知，避免下游误认为得到了电机分配结果。自定义旧电机直出桥（例如 MSP SET_MOTOR、Laird 单电机模式）
-不能直接接这个新 MPC，必须有匹配的内环分配器；本次 ROS2 Betaflight 路径使用 rates/thrust 接口。
-参考轨迹仍可提供位置、姿态、速度与角速度，
-CSV 原机体推力先按源质量换算为 `c_ref`；未改动原 CSV 的时间、翻转或速度。
-按本次要求，三条 CSV 统一保留 14 字段短表头；每个数据行仍保留原有 30 列（包括加速度、推力、jerk、snap），
-不是标准的等宽命名表，需用项目轨迹加载器读取，不能依赖普通 DictReader 推断后 16 列名称。
-
-这是一种**理想内环模型**：假设 Betaflight 能及时跟踪角速度与推力指令。
-没有加入实测内环时间常数、通信纯延迟、电机迟滞或气动阻力，也不保证独立的总推力/角速度约束联合可实现。
-因此它减少了外环的机械参数需求，但不能据此认定在真实机体上已具备 50 m/s 跟踪能力。
-实机至少还要测量指令与实测角速度的阶跃响应、推力映射和端到端延迟；误差显著时再辨识并加入内环动态。
+控制周期为 10 ms，预测时域为 20 × 50 ms。MPC 约束每个旋翼的推力和预测角速度。
+首拍的四桨推力保存在 `Command.thrusts`，合力除以质量得到 agilib 的 `collective_thrust`。
+ROS 发布以 N 表示的总推力及下一预测点的角速度；Betaflight 负责实际角速度跟踪和电机混控。
+CSV 中其他机体的推力先按源机质量换算为前馈加速度，再按当前机体质量形成参考。
+仓库中三条历史 CSV 使用 14 字段短表头，数据行保留 30 列（含加速度、推力、jerk、snap）；读取使用项目轨迹加载器。
 
 | `parameter_sets.MPC` 参数 | 含义 |
 |---|---|
 | `Q_pos_x/y/z` | 三轴位置残差权重 |
 | `Q_att_x/y/z` | 四元数姿态的三维残差权重 |
 | `Q_vel` | 三轴速度残差权重，标量或三元素数组 |
-| `R_collective_thrust` | 输入 `c-c_ref` 的权重；其单位基于 m/s²，不能沿用单电机 N 的旧 R |
-| `R_body_rates` | 三轴 `ω-ω_ref` 权重，三元素数组 |
+| `Q_omega_xy`、`Q_omega_z` | 滚转和俯仰角速度跟踪权重（标量或两元素数组），以及偏航角速度跟踪权重 |
+| `R` | 单桨推力相对参考值的权重，标量或四元素数组，按前右、后左、后右、前左排列 |
 | `exp_decay` | 时域阶段权重衰减，末端同样应用；1 表示不衰减 |
 | `disturbance_compensation` | 启用外部 KF 估计的 ENU 加速度扰动，单位 m/s²，默认关闭，此时 `d_ENU=0` |
 | `disturbance_hover_equilibrium` | 补偿开启且整个预测窗口均为定点悬停时，同时修正倾角与总推力参考，保留目标航向。默认关闭 |
@@ -173,10 +166,9 @@ KF 使用融合位置和速度校正，以实测姿态及输出节点确认下�
 推力映射和内环跟踪误差。在仿真配置的 `pilot.pipeline.controller.parameter_sets.MPC` 中将两个开关设为
 `true` 后重新启动，即可验证完整补偿。可在 `/control_diagnostics` 查看本周期实际送入 MPC 的扰动。
 
-旧单电机 `R`、`Q_omega_*` 和 CoG 适配参数不再静默使用，加载时提示迁移。
-ROS2 两份配置和仍保留的旧入口 MPC 文件已经同步迁移；没有新增第三套运行配置。
-生成器为 `agilib/externals/acados_code_generator/drone_model.py`，重新生成和验证步骤见
-[rate MPC 验证记录](RATE_MPC_VALIDATION.zh-CN.md)。更改求解器后所有使用此库的主机必须重新构建并安装。
+求解器参数包含质量、参考姿态、气动系数、平面力臂、偏航反扭矩系数、三轴惯量与 ENU 扰动估计。
+运行 `agilib/externals/acados_code_generator/acados_build_copy.sh` 可重新生成并验证求解器；
+使用此库的主机须重新构建并安装。依赖版本见[生成器说明](../agilib/externals/acados_code_generator/README.md)。
 
 ## SITL：保持分层部署
 
@@ -528,12 +520,15 @@ Z 向上，机头朝 +X 对应 yaw 为零。融合节点让本地 `odom` 使用�
 ## 实机配置必须填写的数据
 
 不能把零占位替换为 Iris 参数来绕过检查。启动聚合报告不合法模型字段；真实模型缺失时请使用 diagnostic。
-当前 MPC/GEO 外环的机体必填项只有质量、机体角速度限制及推力限制。
+MPC/GEO 外环共用质量、机体角速度限制及推力限制。MPC 还需填写下表三项刚体参数。
 串口、飞控、导航、标定及授权数据仍然共用；未参与外环的机械参数不作为启动占位。
 
 | 位置 | 单位/来源 |
 |---|---|
 | `pilot.quadrotor.mass` | 含电池/负载的起飞总质量，kg |
+| `tbm_fr/bl/br/fl` | MPC 使用的重心到前右、后左、后右、前左电机的坐标，FLU，m |
+| `inertia` | MPC 使用的装机状态惯量对角线 `[Ixx, Iyy, Izz]`，kg·m² |
+| `kappa` | MPC 使用的偏航反扭矩与推力比，N·m/N。按上述顺序核实机体偏航力矩符号为 `[-,-,+,+]` |
 | `thrust_min/max` | **每电机等效**推力界限（N）；总推力范围为四倍，需落在所选映射范围和实际允许工作范围内 |
 | `omega_max` | MPC 约束/GEO 输出限幅的机体角速度上限，rad/s；不能超过实际 rate/profile/机体能力 |
 | `bridge.center_rate_deg_s/max_rate_deg_s/expo_percent` | FC ACTUAL rate 三轴参数，deg/s、deg/s、%；用于本地角速度→RC 转换，硬件不核验 FC profile |

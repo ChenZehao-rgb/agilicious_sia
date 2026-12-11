@@ -31,6 +31,34 @@ SMALL_THRUST = {'a1_n': 3.0411331993565565, 'a2_n': 138.51944503645788, 'a3_n': 
                 'reference_voltage_v': 24.0, 'voltage_exponent_p': 1.253471255346232}
 
 
+class RuntimeDumper(yaml.SafeDumper):
+    """The agilib reader accepts block mappings and flow sequences."""
+
+
+RuntimeDumper.add_representer(list, lambda dumper, value:
+                             dumper.represent_sequence('tag:yaml.org,2002:seq', value, flow_style=True))
+
+
+def dump_profile(document):
+    return yaml.dump(document, Dumper=RuntimeDumper, default_flow_style=False)
+
+
+def synthetic_hardware_profile():
+    document = yaml.safe_load((ROOT / 'agi_ros2/config/hardware.yaml').read_text())
+    iris = yaml.safe_load((ROOT / 'agilib/params/quads/betaloop_iris.yaml').read_text())
+    for key in ('tbm_fr', 'tbm_bl', 'tbm_br', 'tbm_fl', 'inertia', 'kappa'):
+        document['pilot']['quadrotor'][key] = iris[key]
+    return document
+
+
+def synthetic_hardware_path(case):
+    directory = tempfile.TemporaryDirectory()
+    case.addCleanup(directory.cleanup)
+    path = Path(directory.name) / 'hardware.yaml'
+    path.write_text(dump_profile(synthetic_hardware_profile()))
+    return str(path)
+
+
 class RuntimeProfiles(unittest.TestCase):
     def test_all_launch_entrypoints_assemble_without_clock_service(self):
         core = {'mavlink_sensor_node', 'fc_state_adapter_node', 'control_node', 'command_output_node'}
@@ -42,7 +70,8 @@ class RuntimeProfiles(unittest.TestCase):
         for entry, mode, expected in cases:
             with self.subTest(entry=entry, mode=mode):
                 module = import_path('offline_' + entry, ROOT / 'agi_ros2/launch' / (entry + '.launch.py'))
-                context = self.context(mode=mode, state_source='fc_fused')
+                config = synthetic_hardware_path(self) if mode == 'hardware' else ''
+                context = self.context(mode=mode, state_source='fc_fused', runtime_config=config)
                 actions = []
                 # Execute only declarations and assembly, never the returned
                 # device nodes or process actions. No NTP service is required.
@@ -84,6 +113,8 @@ class RuntimeProfiles(unittest.TestCase):
                 values = dict(arg.split(':=', 1) for arg in argv if ':=' in arg)
                 if 'runtime_config' in values:
                     values['runtime_config'] = str(ROOT / values['runtime_config'])
+                if role == 'hardware':
+                    values['runtime_config'] = synthetic_hardware_path(self)
                 nodes = self.actions(state_source='', **values)
                 for name in ('control_node', 'command_output_node'):
                     self.assertIs(nodes[name]['shadow_only'], False)
@@ -92,11 +123,18 @@ class RuntimeProfiles(unittest.TestCase):
         path, profile = runtime.load_profile('sitl')
         params = ROOT / 'agilib/params'
         plant = yaml.safe_load((params / 'quads/betaloop_iris.yaml').read_text())
-        self.assertEqual(profile['pilot']['quadrotor'],
-                         {key: plant[key] for key in ('mass', 'omega_max', 'thrust_min', 'thrust_max')})
-        self.assertEqual(profile['pilot']['pipeline']['controller']['parameter_sets']['MPC'],
-                         yaml.safe_load((params / 'mpc_betaflight_sitl.yaml').read_text()))
-        self.assertEqual(sitl.expected_betaflight_settings(path), sitl.expected_betaflight_settings(params / 'betaflight_udp.yaml'))
+        model = profile['pilot']['quadrotor']
+        for key in ('mass', 'thrust_min', 'thrust_max', 'tbm_fr', 'tbm_bl', 'tbm_br', 'tbm_fl', 'inertia', 'kappa',
+                    'aero_coeff_1', 'aero_coeff_3', 'aero_coeff_h'):
+            self.assertEqual(model[key], plant[key])
+        self.assertEqual(model['omega_max'], [10., 10., 5.])
+        weights = profile['pilot']['pipeline']['controller']['parameter_sets']['MPC']
+        for key, expected in yaml.safe_load((params / 'mpc_betaflight_sitl.yaml').read_text()).items():
+            if isinstance(weights[key], list) and not isinstance(expected, list):
+                expected = [expected] * len(weights[key])
+            self.assertEqual(weights[key], expected)
+        expected = sitl.expected_betaflight_settings(params / 'betaflight_udp.yaml')
+        self.assertEqual(sitl.expected_betaflight_settings(path), dict(expected, acc_gnss_weight='ON'))
         self.assertEqual(profile['flight']['trajectory'], '')
         self.assertFalse(profile['flight']['sitl_delay_test'])
         self.assertEqual({p.name for p in path.parent.glob('*.yaml')}, {'simulation.yaml', 'hardware.yaml'})
@@ -123,7 +161,8 @@ class RuntimeProfiles(unittest.TestCase):
             self.actions(controller='pid')
 
     def test_bench_fixed_gps_only_changes_sensor_input(self):
-        values = dict(mode='hardware', device='/dev/null', mavlink_device='/dev/zero', shadow_only='false')
+        values = dict(mode='hardware', device='/dev/null', mavlink_device='/dev/zero', shadow_only='false',
+                      runtime_config=synthetic_hardware_path(self))
         normal = self.actions(**values)
         bench = self.actions(**values, bench_fixed_gps='true', bench_gps_latitude='31.0',
                              bench_gps_longitude='121.0', bench_gps_altitude_msl='20.0')
@@ -135,7 +174,7 @@ class RuntimeProfiles(unittest.TestCase):
         self.assertTrue(bench['mavlink_sensor_node']['bench_fixed_gps'])
         self.assertEqual(bench['mavlink_sensor_node']['attitude_rate_hz'], 10)
         self.assertEqual(bench['mavlink_sensor_node']['bench_gps_altitude_msl'], 20.)
-        for overrides in (dict(mode='sitl'), dict(mavlink_gps_rate_hz='0'),
+        for overrides in (dict(mode='sitl', runtime_config=''), dict(mavlink_gps_rate_hz='0'),
                           dict(mavlink_gps_mode='rtk'), dict(altitude_source='unknown')):
             with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, 'bench_fixed_gps'):
                 self.actions(**{**values, **overrides, 'bench_fixed_gps': 'true'})
@@ -185,10 +224,16 @@ class RuntimeProfiles(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Changing controller'):
                     runtime.selected_controller(profile, 'geo')
 
-    def test_both_controllers_require_only_active_rate_thrust_model_fields(self):
+    def test_mpc_requires_rotor_geometry_inertia_and_kappa(self):
         _, profile = runtime.load_profile('hardware')
         profile['pilot']['quadrotor'] = {
             'mass': 1.0, 'omega_max': [1.0, 1.0, 1.0], 'thrust_min': 0.1, 'thrust_max': 5.0}
+        runtime.checked_model(profile, 'GEO')
+        with self.assertRaisesRegex(ValueError, 'inertia.*kappa.*tbm_fr'):
+            runtime.checked_model(profile, 'MPC')
+        measured = synthetic_hardware_profile()['pilot']['quadrotor']
+        profile['pilot']['quadrotor'].update({key: measured[key] for key in
+                                             ('inertia', 'kappa', 'tbm_fr', 'tbm_bl', 'tbm_br', 'tbm_fl')})
         for controller in ('MPC', 'GEO'):
             runtime.checked_model(profile, controller)
             for key, value in (('mass', 0.0), ('mass', 100.0), ('mass', float('nan')),
@@ -200,12 +245,33 @@ class RuntimeProfiles(unittest.TestCase):
                     runtime.checked_model(profile, controller)
                 profile['pilot']['quadrotor'][key] = previous
 
+    def test_rotor_geometry_formats_and_optional_aerodynamics(self):
+        _, profile = runtime.load_profile('sitl')
+        model = profile['pilot']['quadrotor']
+        offsets = [model.pop(key) for key in ('tbm_fr', 'tbm_bl', 'tbm_br', 'tbm_fl')]
+        for geometry in ({'arm_length': .15}, {'t_BM': [list(axis) for axis in zip(*offsets)]},
+                         {'t_BM': [value for rotor in offsets for value in rotor]}):
+            model.update(geometry)
+            runtime.checked_model(profile, 'MPC')
+            del model[next(iter(geometry))]
+        model['arm_length'] = .15
+        for key in ('aero_coeff_1', 'aero_coeff_3', 'aero_coeff_h'):
+            del model[key]
+        runtime.checked_model(profile, 'MPC')
+        model['aero_coeff_1'] = 1.
+        model['aero_coeff_3'] = [1., 0., 2.]
+        runtime.checked_model(profile, 'MPC')
+        model['aero_coeff_3'] = [-1., 0., 2.]
+        with self.assertRaisesRegex(ValueError, 'aero_coeff_3'):
+            runtime.checked_model(profile, 'MPC')
+
     def test_geo_hardware_still_rejects_missing_mass_limits_or_thrust_table(self):
         values = dict(mode='hardware', device='/dev/null', mavlink_device='/dev/zero', controller='geo')
-        with self.assertRaisesRegex(ValueError, 'measured'):
-            self.actions(**values)
         with tempfile.TemporaryDirectory() as directory:
             _, profile = runtime.load_profile('hardware')
+            profile['pilot']['quadrotor']['mass'] = 0.
+            with self.assertRaisesRegex(ValueError, 'mass'):
+                runtime.checked_model(profile, 'GEO')
             profile['pilot']['quadrotor'] = {
                 'mass': 1.0, 'omega_max': [1.0, 1.0, 1.0], 'thrust_min': 0.0, 'thrust_max': 5.0}
             del profile['flight']['thrust_model']
@@ -265,7 +331,8 @@ class RuntimeProfiles(unittest.TestCase):
         self.assertEqual(nodes['betaflight_msp_node']['mode'], 'monitor')
         self.assertFalse(any(key.startswith('msp.') for key in nodes['betaflight_msp_node']))
         self.assertEqual(nodes['state_fusion_node']['navigation_source'], 'gnss')
-        self.assertEqual(nodes['gnss_adapter.py']['max_horizontal_accuracy'], 0.0)
+        _, profile = runtime.load_profile('hardware')
+        self.assertEqual(nodes['gnss_adapter.py']['max_horizontal_accuracy'], profile['navigation']['max_horizontal_accuracy'])
 
     def test_hardware_full_graph_and_relative_data_paths(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -291,14 +358,13 @@ class RuntimeProfiles(unittest.TestCase):
         _, profile = runtime.load_profile('hardware')
         self.assertEqual(profile['flight']['thrust_model'], 'quadratic')
         self.assertTrue(profile['flight']['shadow_only'])
-        self.assertEqual(profile['pilot']['quadrotor']['thrust_max'], 0.0)
-        self.assertEqual(profile['pilot']['quadrotor']['omega_max'], [0.0, 0.0, 0.0])
+        self.assertEqual(profile['pilot']['quadrotor']['thrust_max'], 19.6)
+        self.assertEqual(profile['pilot']['quadrotor']['omega_max'], [1.0, 1.0, 0.5])
+        self.assertEqual(profile['pilot']['quadrotor']['inertia'], [0., 0., 0.])
 
     def test_quadratic_launch_passes_parameters_and_ignores_csv(self):
         with tempfile.TemporaryDirectory() as directory:
-            _, profile = runtime.load_profile('hardware')
-            profile['pilot']['quadrotor'] = {
-                'mass': 0.734, 'omega_max': [1.0, 1.0, 1.0], 'thrust_min': 0.0, 'thrust_max': 5.0}
+            profile = synthetic_hardware_profile()
             # This would fail path resolution if an unselected table were inspected.
             profile['flight']['thrust_table'] = {'not': 'a path'}
             path = Path(directory) / 'hardware.yaml'
@@ -328,9 +394,7 @@ class RuntimeProfiles(unittest.TestCase):
 
     def test_thrust_model_launch_override_selects_only_requested_model(self):
         with tempfile.TemporaryDirectory() as directory:
-            _, profile = runtime.load_profile('hardware')
-            profile['pilot']['quadrotor'] = {
-                'mass': 0.734, 'omega_max': [1.0, 1.0, 1.0], 'thrust_min': 0.0, 'thrust_max': 5.0}
+            profile = synthetic_hardware_profile()
             profile['flight']['thrust_quadratic'] = None
             profile['flight']['thrust_table'] = 'measured.csv'
             path = Path(directory) / 'hardware.yaml'

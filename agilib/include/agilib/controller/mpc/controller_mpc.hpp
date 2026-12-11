@@ -13,8 +13,7 @@
 
 namespace agi {
 
-// Kinematic outer-loop MPC: the flight controller closes the body-rate loop.
-// Inputs are [collective acceleration (m/s^2), body rates (rad/s)], not rotor forces.
+// Optimizes four rotor forces. The Betaflight bridge uses their sum and the next predicted body rate.
 class MpcController : public ControllerBase {
 	EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 public:
@@ -46,8 +45,8 @@ private:
 	Timer _timing_solver{"Solver"};
 	Timer _timing_update{"Update"};
 	const Vector<Wrapper::NX> _hover_state =
-	        (Vector<Wrapper::NX>() << Vector<3>::Zero(), Vector<4>(1, 0, 0, 0), Vector<3>::Zero()).finished();
-	const Vector<Wrapper::NU> _hover_input = (Vector<Wrapper::NU>() << G, 0, 0, 0).finished();
+	        (Vector<Wrapper::NX>() << Vector<3>::Zero(), Vector<4>(1, 0, 0, 0), Vector<3>::Zero(), Vector<3>::Zero()).finished();
+	Vector<Wrapper::NU> _hover_input;
 };
 
 }  // namespace agi
